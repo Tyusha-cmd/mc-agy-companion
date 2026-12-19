@@ -810,15 +810,26 @@ export class LumberjackController {
     if (!saplingItem) {
       return { planted: 0, note: `缺少 ${stump.saplingName}` };
     }
-    const have = this._countItem(bot, stump.saplingName);
-    let spotsToPlant = stump.baseSpots;
+    // Fallback check: keep saplings planted earlier and only consider empty valid spots
+    const emptySpots = stump.baseSpots.filter((sp) => {
+      const p = toVec(sp);
+      const ground = bot.blockAt(p.offset(0, -1, 0));
+      const slotBlock = bot.blockAt(p);
+      return ground && isValidTreeSoil(ground.name) && (!slotBlock || stripNs(slotBlock.name) === 'air' || stripNs(slotBlock.name) === 'cave_air');
+    });
+    if (!emptySpots.length) {
+      return { planted: 0, note: '' };
+    }
 
-    if (stump.is2x2 && have < 4) {
+    const have = this._countItem(bot, stump.saplingName);
+    let spotsToPlant = emptySpots;
+
+    if (stump.is2x2 && emptySpots.length > 1 && have < emptySpots.length) {
       if (stump.requires2x2Saplings) {
-        return { planted: 0, note: `${stump.saplingName} 不足 4 棵 (${have}/4)` };
+        return { planted: 0, note: `${stump.saplingName} 不足 ${emptySpots.length} 棵 (${have}/${emptySpots.length})` };
       }
       // Graceful 1-sapling fallback for giant spruce / jungle
-      spotsToPlant = [stump.baseSpots[0]];
+      spotsToPlant = [emptySpots[0]];
     }
 
     let planted = 0;
@@ -846,11 +857,53 @@ export class LumberjackController {
     return { planted, note: planted > 0 ? '' : '未能种下树苗' };
   }
 
+  async _harvestAndReplantBatch(bot, stumps, updateSteps, opts = {}) {
+    const pickupRadius = Math.max(5, Math.min(18, Number(opts.pickupRadius ?? 13)));
+    const leafWaitMs = Math.max(0, Math.min(6000, Number(opts.leafWaitMs ?? 2500)));
+    const isSecondPass = Boolean(opts.isSecondPass);
+    const maxLeafBreaks = isSecondPass ? 4 : 6;
+    let totalPicked = 0;
+    let totalPlanted = 0;
+    const notes = [];
+
+    for (let i = 0; i < stumps.length; i++) {
+      if (this.isCancelled()) break;
+      const stump = stumps[i];
+      const center = toVec(stump.baseOrigin);
+      await this._safeGoto(bot, center, 3.0);
+
+      const elapsed = Date.now() - stump.felledAt;
+      const needed = stump.is2x2 && stump.requires2x2Saplings ? 4 : 1;
+      const isLowDropTree = stump.logName === 'jungle_log';
+
+      // Tap reachable decaying leaves even if we already hold enough saplings (extra saplings + apples!)
+      if (elapsed < 25000 || isLowDropTree || this._countItem(bot, stump.saplingName) < needed) {
+        await this._breakNearbyDecayingLeaves(bot, center, maxLeafBreaks);
+        if (!isSecondPass && this._countItem(bot, stump.saplingName) < needed && elapsed < 10000 && leafWaitMs > 0) {
+          await sleep(Math.min(leafWaitMs, 10000 - elapsed));
+        }
+      }
+
+      // Always vacuum all dropped saplings/apples/sticks/logs in wide 13m canopy radius
+      totalPicked += await this._pickupNearbyDrops(bot, center, pickupRadius, false);
+
+      updateSteps(3, `${isSecondPass ? '二次扫尾补种' : '自动补种树苗'} (${i + 1}/${stumps.length})…`);
+      const rep = await this._replantStump(bot, stump);
+      totalPlanted += rep.planted;
+      if (rep.planted > 0) stump.replantedCount = (stump.replantedCount || 0) + rep.planted;
+      if (rep.note && (!isSecondPass || rep.planted === 0)) notes.push(rep.note);
+    }
+
+    return { totalPicked, totalPlanted, notes };
+  }
+
   /**
-   * Main batch round-robin forest lumberjack loop:
+   * Main rolling-window forest lumberjack loop (v4.1.1):
    * 1) Seek forest if needed
-   * 2) Fell N trees (normal / tall 1x1 pillar / giant 2x2 spiral), pushing each stump to felledQueue
-   * 3) Circle back oldest-first to vacuum fallen saplings & replant 1x1 or 2x2
+   * 2) Fell trees (normal / tall 1x1 pillar / giant 2x2 spiral); every `revisitEvery` (default 3) trees,
+   *    immediately revisit that mini-batch FIFO so drops never approach 5-minute despawn!
+   * 3) Sweep each stump with a 13m canopy vacuum + low decaying leaf taps + replant (even if already holding 1 sapling).
+   * 4) Finish with a second-pass cleanup sweep over all felled stumps to catch delayed leaf drops & fill shortages.
    */
   async runForestHarvest(options = {}) {
     const bot = this.getBot();
@@ -858,18 +911,21 @@ export class LumberjackController {
       return { ok: false, error: '实体伙伴尚未连入游戏', treesFelled: 0, logsChopped: 0, replanted: 0 };
     }
     const maxTrees = Math.max(1, Math.min(12, Math.floor(Number(options.trees || 4) || 4)));
+    const revisitEvery = Math.max(1, Math.min(6, Math.floor(Number(options.revisitEvery ?? 3) || 3)));
+    const pickupRadius = Math.max(5, Math.min(18, Number(options.pickupRadius ?? 13)));
     const allowedNames = resolveLogTargets(options.target || '');
     const seekForest = options.seekForest !== false;
     const returnToOrigin = Boolean(options.returnToOrigin);
     const originPos = toVec(bot.entity.position);
     const leafWaitMs = Math.max(0, Math.min(5000, Number(options.leafWaitMs ?? 2500)));
+    const secondPassWaitMs = Math.max(0, Math.min(8000, Number(options.secondPassWaitMs ?? 4000)));
 
     const updateSteps = (activeIdx, detail) => {
       const labels = [
         '寻林定位自然树木',
-        `批量砍树（含高树/2×2巨树）`,
-        '回访树桩拾取树苗',
-        '自动补种树苗',
+        `滚动砍树（每 ${revisitEvery} 棵回访）`,
+        `${pickupRadius} 格吸苗与轻拍树叶`,
+        '补种与二次扫尾',
       ];
       const steps = labels.map((text, idx) => ({
         text,
@@ -880,11 +936,14 @@ export class LumberjackController {
     };
 
     const visitedBaseKeys = new Set();
-    const felledQueue = [];
+    const allFelled = [];
+    let pendingBatch = [];
     let logsChopped = 0;
     let tallTrees = 0;
     let saplingBefore = 0;
     let totalReplanted = 0;
+    let rollingSweeps = 0;
+    let secondPassPickups = 0;
     const shortageNotes = [];
 
     // Phase 0: Seek Forest
@@ -898,10 +957,24 @@ export class LumberjackController {
       saplingBefore += this._countItem(bot, SAPLING_FOR_LOG[ln] || 'oak_sapling');
     }
 
-    // Phase 1–2: Batch fell N trees FIRST (lets early leaves decay while chopping later trees!)
-    updateSteps(1, `批量砍树中（0/${maxTrees}）…`);
+    const flushPendingBatch = async () => {
+      if (!pendingBatch.length || this.isCancelled()) return;
+      rollingSweeps += 1;
+      updateSteps(2, `第 ${rollingSweeps} 轮回访 ${pendingBatch.length} 处树桩 (${pickupRadius} 格吸苗)…`);
+      const batchRes = await this._harvestAndReplantBatch(bot, pendingBatch, updateSteps, {
+        pickupRadius,
+        leafWaitMs,
+        isSecondPass: false,
+      });
+      totalReplanted += batchRes.totalPlanted;
+      shortageNotes.push(...batchRes.notes);
+      pendingBatch = [];
+    };
+
+    // Phase 1–2: Rolling-window chop (revisits every `revisitEvery` trees so nothing despawns!)
+    updateSteps(1, `滚动砍树中（0/${maxTrees}）…`);
     let tries = 0;
-    while (felledQueue.length < maxTrees && tries < maxTrees * 4) {
+    while (allFelled.length < maxTrees && tries < maxTrees * 4) {
       if (this.isCancelled()) break;
       if (this._inventoryUsedSlots(bot) >= 33) {
         this.store.emitEvent?.('inv_full', '背包快满啦，先回去捡树苗种树！');
@@ -937,7 +1010,7 @@ export class LumberjackController {
 
       const cluster = classifyTree(logs);
       if (cluster.kind !== 'normal') tallTrees += 1;
-      updateSteps(1, `正在砍第 ${felledQueue.length + 1}/${maxTrees} 棵（${cluster.kind === 'tall_2x2' ? '2×2 巨树螺旋' : cluster.kind === 'tall_1x1' ? '高树搭柱' : '普通树'} · ${cluster.height} 格高）`);
+      updateSteps(1, `正在砍第 ${allFelled.length + 1}/${maxTrees} 棵（${cluster.kind === 'tall_2x2' ? '2×2 巨树螺旋' : cluster.kind === 'tall_1x1' ? '高树搭柱' : '普通树'} · ${cluster.height} 格高）`);
 
       let countHere = 0;
       if (cluster.kind === 'tall_2x2') {
@@ -950,38 +1023,41 @@ export class LumberjackController {
 
       if (countHere > 0) {
         logsChopped += countHere;
-        felledQueue.push({
+        const stump = {
           ...cluster,
           felledAt: Date.now(),
-        });
-        // Quick grab of immediate ground drops before moving immediately to next tree
+          replantedCount: 0,
+        };
+        allFelled.push(stump);
+        pendingBatch.push(stump);
+        // Quick grab of immediate ground drops before moving to next tree
         await this._pickupNearbyDrops(bot, toVec(cluster.baseOrigin), 5, false);
+
+        // Rolling window: flush every `revisitEvery` trees before moving on!
+        if (pendingBatch.length >= revisitEvery) {
+          await flushPendingBatch();
+        }
       }
     }
 
-    // Phase 3: Revisit felled stumps FIFO (oldest first = maximum natural leaf decay!)
-    if (felledQueue.length > 0 && !this.isCancelled()) {
-      updateSteps(2, `回访 ${felledQueue.length} 处树桩拾取树苗…`);
-      for (let i = 0; i < felledQueue.length; i++) {
-        if (this.isCancelled()) break;
-        const stump = felledQueue[i];
-        const center = toVec(stump.baseOrigin);
-        await this._safeGoto(bot, center, 3.0);
+    // Flush any remaining unfanned stumps
+    await flushPendingBatch();
 
-        const needed = stump.is2x2 && stump.requires2x2Saplings ? 4 : 1;
-        const elapsed = Date.now() - stump.felledAt;
-        if (this._countItem(bot, stump.saplingName) < needed && elapsed < 10000) {
-          await this._breakNearbyDecayingLeaves(bot, center, 4);
-          if (leafWaitMs > 0) await sleep(Math.min(leafWaitMs, 10000 - elapsed));
-        }
-
-        await this._pickupNearbyDrops(bot, center, 9, false);
-
-        updateSteps(3, `正在补种树苗 (${i + 1}/${felledQueue.length})…`);
-        const rep = await this._replantStump(bot, stump);
-        totalReplanted += rep.planted;
-        if (rep.note) shortageNotes.push(rep.note);
+    // Phase 4: Second-pass cleanup sweep across ALL felled stumps (catches late leaf-decay drops & fills shortages)
+    if (allFelled.length > 0 && !this.isCancelled()) {
+      const oldestElapsed = Date.now() - allFelled[0].felledAt;
+      if (secondPassWaitMs > 0 && oldestElapsed < 12000) {
+        await sleep(Math.min(secondPassWaitMs, 12000 - oldestElapsed));
       }
+      updateSteps(3, `二次扫尾 ${allFelled.length} 处树桩（补捡迟落树苗/苹果）…`);
+      const sweepRes = await this._harvestAndReplantBatch(bot, allFelled, updateSteps, {
+        pickupRadius,
+        leafWaitMs: 0,
+        isSecondPass: true,
+      });
+      secondPassPickups = sweepRes.totalPicked;
+      totalReplanted += sweepRes.totalPlanted;
+      shortageNotes.push(...sweepRes.notes);
     }
 
     let saplingAfter = 0;
@@ -994,20 +1070,26 @@ export class LumberjackController {
       await this._safeGoto(bot, originPos, 3);
     }
 
-    const extra = shortageNotes.length ? `（提示：${[...new Set(shortageNotes)].slice(0, 2).join('；')}）` : '';
-    const msg = felledQueue.length > 0
-      ? `已砍伐 ${felledQueue.length} 棵树（原木 ×${logsChopped}${tallTrees ? `，含高树/巨树 ${tallTrees} 棵` : ''}），捡回树苗 ×${saplingsGained} 并补种 ${totalReplanted} 处${extra}`
+    // Only keep shortage warnings for stumps that still aren't replanted
+    const remainingShortages = allFelled.some((s) => (s.replantedCount || 0) === 0)
+      ? [...new Set(shortageNotes)].slice(0, 2)
+      : [];
+    const extra = remainingShortages.length ? `（提示：${remainingShortages.join('；')}）` : '';
+    const msg = allFelled.length > 0
+      ? `已砍伐 ${allFelled.length} 棵树（原木 ×${logsChopped}${tallTrees ? `，含高树/巨树 ${tallTrees} 棵` : ''}），滚动回访 ${rollingSweeps} 轮 + 二次扫尾，捡回树苗 ×${saplingsGained} 并补种 ${totalReplanted} 处${extra}`
       : '附近没找到可砍的自然树木（已自动跳过玩家木屋）';
 
     return {
-      ok: felledQueue.length > 0,
+      ok: allFelled.length > 0,
       message: msg,
-      treesFelled: felledQueue.length,
+      treesFelled: allFelled.length,
       tallTrees,
       logsChopped,
       saplingsGained,
       replanted: totalReplanted,
-      revisitOrder: felledQueue.map((s) => `${s.baseOrigin.x},${s.baseOrigin.y},${s.baseOrigin.z}`),
+      rollingSweeps,
+      secondPassPickups,
+      revisitOrder: allFelled.map((s) => `${s.baseOrigin.x},${s.baseOrigin.y},${s.baseOrigin.z}`),
     };
   }
 }

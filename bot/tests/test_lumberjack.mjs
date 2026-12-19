@@ -228,7 +228,7 @@ function makeWorld() {
   };
 
   const ctrl = new LumberjackController(() => bot, store, () => false);
-  const res = await ctrl.runForestHarvest({ trees: 2, seekForest: false, leafWaitMs: 0 });
+  const res = await ctrl.runForestHarvest({ trees: 2, seekForest: false, leafWaitMs: 0, secondPassWaitMs: 0 });
   assert.equal(res.ok, true);
   assert.equal(res.treesFelled, 2);
   assert.equal(res.replanted, 5); // 1 oak + 4 dark oak!
@@ -239,6 +239,109 @@ function makeWorld() {
   const firstPlantIdx = actionLog.findIndex((x) => x.startsWith('plant:'));
   assert.ok(lastDigIdx < firstPlantIdx, `expected all digs before replants (lastDig=${lastDigIdx}, firstPlant=${firstPlantIdx})`);
   console.log('PASS: batch FIFO round-robin (chop tree#1 & #2 -> revisit #1 & #2 -> plant 1x1 + 2x2)');
+}
+
+// 6. v4.1.1: Rolling 3-tree revisit + 13m canopy vacuum + second-pass delayed sapling & 2x2 shortage fill
+{
+  const w = makeWorld();
+  for (let x = -15; x <= 45; x++) {
+    for (let z = -15; z <= 15; z++) {
+      w.set(x, 63, z, 'grass_block');
+    }
+  }
+  // 4 spaced 1x1 oak trees (x=0, 10, 20, 32)
+  const xs = [0, 10, 20, 32];
+  for (const x of xs) {
+    for (let y = 64; y <= 67; y++) w.set(x, y, 0, 'oak_log');
+    w.set(x + 1, 66, 0, 'oak_leaves', { persistent: false });
+    w.set(x - 1, 66, 0, 'oak_leaves', { persistent: false });
+    w.set(x, 68, 0, 'oak_leaves', { persistent: false });
+  }
+  // Delayed sapling drop sitting 12m from tree #1 (outside old 9m radius, inside new 13m vacuum!)
+  const farDrop = {
+    id: 'far_sap',
+    name: 'item',
+    type: 'object',
+    objectType: 'Item',
+    position: new Vec3(0, 64, 12),
+    getDroppedItem: () => ({ name: 'oak_sapling' }),
+  };
+
+  const log = [];
+  const inv = [{ name: 'oak_sapling', count: 3 }, { name: 'dirt', count: 8 }];
+  const bot = {
+    entity: { position: new Vec3(0, 64, 2) },
+    game: { dimension: 'minecraft:overworld' },
+    registry: { blocksByName: { oak_log: { id: 1 } } },
+    entities: { far_sap: farDrop },
+    inventory: { items: () => inv.filter((it) => it.count > 0) },
+    blockAt: (p) => w.get(p),
+    findBlocks: ({ matching, maxDistance }) => {
+      const want = new Set(matching);
+      const out = [];
+      for (const b of w.blocks.values()) {
+        if (b.name === 'oak_log' && want.has(1) && bot.entity.position.distanceTo(b.position) <= maxDistance) {
+          out.push(b.position.clone());
+        }
+      }
+      return out;
+    },
+    findBlock: () => null,
+    pathfinder: {
+      goto: async (goal) => {
+        bot.entity.position = new Vec3(goal.x, goal.y, goal.z);
+        // Simulate picking up far_sap when within 1.5m (tests 13m vacuum!)
+        if (bot.entities.far_sap && bot.entity.position.distanceTo(farDrop.position) <= 1.5) {
+          delete bot.entities.far_sap;
+          inv[0].count += 1; // now enough for the 4th tree on second pass!
+          log.push('pickup:far_sap@12m');
+        }
+      },
+    },
+    equip: async () => {},
+    dig: async (b) => {
+      log.push(`dig:${b.position.x},${b.position.y},${b.position.z}`);
+      w.set(b.position.x, b.position.y, b.position.z, 'air');
+    },
+    placeBlock: async (ref, face) => {
+      const tx = ref.position.x + face.x;
+      const ty = ref.position.y + face.y;
+      const tz = ref.position.z + face.z;
+      if (inv[0].count > 0) {
+        inv[0].count -= 1;
+        w.set(tx, ty, tz, 'oak_sapling');
+        log.push(`plant:${tx},${ty},${tz}`);
+      }
+    },
+    setControlState: () => {},
+  };
+
+  const store = {
+    setTask() {},
+    getWaypoint() { return null; },
+    emitEvent() {},
+  };
+
+  const ctrl = new LumberjackController(() => bot, store, () => false);
+  const res = await ctrl.runForestHarvest({
+    trees: 4,
+    revisitEvery: 3,
+    pickupRadius: 13,
+    seekForest: false,
+    leafWaitMs: 0,
+    secondPassWaitMs: 0,
+  });
+
+  assert.equal(res.treesFelled, 4);
+  assert.equal(res.rollingSweeps, 2); // batch 1 (trees 1..3) + batch 2 (tree 4)
+  assert.equal(res.replanted, 4); // 4th tree got sapling picked up from 12m!
+  assert.ok(log.includes('pickup:far_sap@12m'), 'must pick up sapling at 12m within 13m vacuum');
+
+  // Verify rolling window: tree #1 was replanted BEFORE tree #4 (x=32) was even dug!
+  const firstPlantIdx = log.findIndex((e) => e === 'plant:0,64,0');
+  const tree4DigIdx = log.findIndex((e) => e.startsWith('dig:32,'));
+  assert.ok(firstPlantIdx !== -1 && tree4DigIdx !== -1 && firstPlantIdx < tree4DigIdx, 'rolling revisit must happen after tree #3 before felling tree #4');
+  console.log('PASS: v4.1.1 rolling 3-tree revisit + 13m canopy vacuum + second-pass cleanup');
 }
 
 console.log('ALL_LUMBERJACK_TESTS_OK');
