@@ -1,24 +1,42 @@
-# MC AGY Companion
+# MC AGY Companion v2.0
 
-> 基于 **Antigravity CLI (`agy`)** + **SenseVoice-Small (CPU 离线语音)** + **Edge-TTS** + **Win32 玻璃拟态穿透 HUD** 的 Minecraft 实时看屏语音陪玩搭子。
+> 基于 **Antigravity CLI (`agy`)** + **Zero-CDN 独立桌面控制台（360° 3D 皮肤预览）** + **MC 26.2 实体陪玩（ViaProxy + Mineflayer，零额外物品）** + **CPM 3D 立体皮肤** + **SenseVoice-Small (CPU 离线语音)** 的 Minecraft 26.2 全能陪玩搭子。
+
+![Control Panel Preview](assets/panel_preview.png)
 
 ![HUD Preview](assets/hud_preview.png)
 
-## 亮点特性
+## v2.0 核心亮点
 
-- **直接复用 Antigravity 账号与 AGY 额度**：通过官方 `agy` CLI 常驻 `stream-json` 单进程长对话（支持上下文缓存），无需额外 API Key，默认 `Gemini Helium (Medium)`。
-- **零显存占用离线中文语音**：本地 **Sherpa-ONNX SenseVoice-Small (INT8, CPU)** + **Silero VAD**，识别一句仅 ~100 ms、0 MB 显存占用，不抢光影帧率；自带说话打断（Barge-in）和情绪识别。
-- **全量自然语言热调节**：不用切屏改配置，直接张嘴或在 MC 聊天框里就能调整**主动看屏频率 / 模型 / 思考强度 / 人设性格 / 语音声线**。
-- **Win32 `UpdateLayeredWindow` 玻璃拟态穿透 HUD**：2× 超采样抗锯齿圆角、高斯投影、呼吸状态灯 / 思考动画点 / 播报音波均衡器、RPG 角色对话字幕卡与 `[Alt+C]` 键帽提示，100% 鼠标穿透、不抢游戏焦点。
-- **MC 26.2 全知搭子（严格只读）**：自动从本机游戏 Jar 与语言索引提取全量中文译名、配方、进度、附魔和已装模组清单；内置只读存档解析器（兼容 MC 26.x 拆分 `.dat` 结构），绝不写入任何存档文件。
-- **隐私护栏**：自动看屏仅在 Minecraft 窗口处于前台时截屏；切去微信/浏览器自动暂停。
+- **独立毛玻璃桌面控制台（`Alt+P`）**：本地 Zero-CDN HTTP 后端 + Edge/Chrome `--app=` 无边框独立窗口；集成 **360° 可拖拽 CSS3D 角色舞台**、影棚四视图、实时 **36 格背包与装备**、多步任务时间轴、模型/频率/音色热切换、**备用 API 配置与一键测速**、实时日志与缓存命中遥测。
+- **智能省流看屏模式（Smart Vision）**：
+  - **离线独玩时**：按频率截屏看你的屏幕陪聊；
+  - **实体联机时**：自动暂停周期截屏，改用实体 3D 坐标 / 血量 / 周围怪物 / 背包感知，大幅节省 AGY 额度！
+  - 随时按 **`Alt+C`** 或说「看屏幕」仍可临时看一眼画面。
+- **真·进游戏陪你开荒（零额外自定义物品/方块）**：
+  - 单人档点「对局域网开放」后自动识别端口；通过 **ViaProxy 3.5.1** 无损桥接 MC 26.2 ↔ Mineflayer；
+  - 支持：跟随、传送到身边、挖矿、砍树补苗、自动插火把、怪物护卫、钓鱼、存箱子、递物品、晚上睡觉、基础合成与 0ms 短指令快路由（不耗 LLM 额度）。
+- **CPM 3D 立体皮肤 + 10 组表情动作**：
+  - 内置两套原创 64×64 Slim 皮肤与合法 CPM v1 `.cpmproject`（薄荷少女 3D / 星空裙 3D），支持原版 2D 皮肤回退；
+  - 纯外观模组，不往存档写入任何自定义方块或物品。
+- **直接复用 Antigravity 账号与 AGY 额度 + 备用 API 回退链**：默认 `Gemini Helium (Medium)`，常驻 `stream-json` 长对话高缓存命中；可选配置 DeepSeek / 智谱 GLM / Gemini API / Ollama 作为 AGY 异常时的自动回退。
+- **零显存占用离线中文语音**：本地 **Sherpa-ONNX SenseVoice-Small (INT8, CPU)** + **Silero VAD** + **Edge-TTS** + 说话打断（Barge-in）+ **0ms 本地事件搭话**。
+
+## 快捷键
+
+| 热键 | 功能 |
+| :--- | :--- |
+| **`Alt+P`** | 打开 / 唤起独立桌面控制台 |
+| **`Alt+V`** | 开启 / 暂停持续收音（按一次随时开口聊，再按静音） |
+| **`Alt+X`** | 开启 / 关闭主动搭话（含死亡 / 进度自动接话） |
+| **`Alt+C`** | 立刻看一眼屏幕 / 打断当前 AI 语音播报 |
 
 ## 快速开始（Windows）
 
 ### 前置要求
-- Windows 10 / 11 + Python 3.12+
-- 已安装并登录 [Antigravity CLI (`agy`)](https://antigravity.google/docs/getting-started)（确保 `agy login --status` 为已登录状态）
-- Minecraft Java Edition（支持 CurseForge 实例与 `.minecraft` 自动探测，适配 MC 26.x 新版存档结构）
+- Windows 10 / 11 + Python 3.12+ + Node.js 18+ + Java 21+（自动复用 CurseForge 内置 OpenJDK）
+- 已安装并登录 Antigravity CLI (`agy`)
+- Minecraft Java Edition 26.2 Fabric（自动探测 CurseForge 实例与 `.minecraft`）
 
 ### 一键安装
 
@@ -28,54 +46,25 @@ cd mc-agy-companion
 .\scripts\setup.ps1
 ```
 
-脚本会自动创建 `.venv`、安装依赖、下载 SenseVoice INT8 + Silero VAD、生成本机 MC 知识库并在桌面创建 **`启动MC陪玩`** 快捷方式。
-
 ## 日常使用
 
-1. 双击桌面 **`启动MC陪玩`**（无黑框后台运行，启动**默认静音**；排查问题可运行 `start_mc_companion_debug.bat`）。
-2. 右上角出现玻璃拟态状态胶囊后，进游戏按 **`Alt+V`** 开始持续语音聊天；也可以直接在 **MC 聊天框正常打字**（无需任何关键词前缀，自动忽略 `/` 指令）。
-3. 玩完右键右下角系统托盘图标点「退出」。
-
-### 快捷键
-
-| 热键 | 功能 |
-| :--- | :--- |
-| **`Alt+V`** | 一键开关持续收音（按一次随时开口聊，再按一次静音暂停；避开 NVIDIA 默认 `Alt+Z`） |
-| **`Alt+X`** | 开关主动看屏搭话（含死亡 / 进度自动接话） |
-| **`Alt+C`** | 立刻看一眼屏幕 / 打断当前 AI 语音播报 |
-
-### 自然语言指令示例
-
-默认已开启**高频主动看屏（20 秒）**，你可以随时开口或打字调整：
-
-- **频率**：`改成高频 20 秒` / `改中频 60 秒` / `改低频` / `先别主动说话`
-- **模型 / 思考强度**：`思考拉到 High` / `切 Neon 帮我算红石` / `切回 Helium Medium`
-- **性格 / 声线**：`温柔点` / `正经生电模式` / `换个冷静女声` / `换男声` / `恢复损友模式`
+1. 双击桌面 **`启动MC陪玩`**（自动拉起桌面控制台 + 游戏内玻璃拟态 HUD，启动**默认静音**）。
+2. 想让她**进游戏一起玩**：在存档内按 `Esc → 对局域网开放`，控制台会自动识别端口，点击右上角 **`一键连接实体伙伴`** 即可（默认自动开启智能省流，不再定时截屏）。
+3. **3D 皮肤生效方式**：已自动安装官方 `CustomPlayerModels-Fabric-26.2` 模组；可在控制台左侧下载 `xiaoyi_mint_3d.cpmproject` 或 `xiaoyi_starry_3d.cpmproject` 并在游戏内 CPM 编辑器导入，或一键切回原版 2D 皮肤。
 
 ## 项目结构
 
 ```text
 mc-agy-companion/
-├── AGENTS.md                 # 陪玩角色人设、工具调用与 JSON 控制协议
-├── config.example.json       # 默认配置模板（留空路径自动探测）
-├── scripts/
-│   ├── build_mc_kb.py        # 从本机 MC Jar 与语言索引构建中文知识库
-│   ├── make_icon.py          # 生成托盘与快捷方式图标
-│   └── setup.ps1             # 一键初始化脚本
-├── src/
-│   ├── agy_brain.py          # agy CLI stream-json 常驻对话适配器
-│   ├── audio_stt.py          # SenseVoice-Small + Silero VAD 离线语音识别
-│   ├── audio_tts.py          # Edge-TTS 流式打断播报与合成提示音
-│   ├── capture.py            # Win32 前台隐私保护截图与帧差检测
-│   ├── config.py             # 配置持久化与实例路径自动探测
-│   ├── hotkeys.py            # Win32 原生全局热键
-│   ├── hud.py                # UpdateLayeredWindow 2x 玻璃拟态穿透 HUD
-│   ├── log_watcher.py        # MC latest.log 监听（全量聊天/死亡/进度）
-│   ├── main.py               # 主协调器与自检入口 (--self-test)
-│   └── tray.py               # pystray 系统托盘菜单
-└── tools/
-    ├── mc_kb_lookup.py       # 本地中文知识库检索 CLI
-    └── mc_save_info.py       # 严格只读存档解析器（兼容 MC 26.x 拆分 .dat）
+├── AGENTS.md                 # 角色人设、智能看屏规则与 JSON 动作协议
+├── assets/
+│   ├── skins/                # 原创 64x64 Slim 皮肤与 4 视角影棚预览
+│   └── cpm/                  # 双套 CPM v1 .cpmproject 3D 模型（含 10 组动作）
+├── bot/                      # 纯 JS Mineflayer 实体伙伴（零额外物品）
+├── panel/                    # Zero-CDN 独立毛玻璃控制台前端（含 CSS3D 角色舞台）
+├── scripts/                  # setup.ps1 / build_3d_skins.py / setup_cpm.py / setup_viaproxy.py / build_mc_kb.py
+├── src/                      # main.py / config.py / agy_brain.py / fallback_brain.py / bot_bridge.py / viaproxy_mgr.py / panel_server.py / hud.py / audio_stt.py / audio_tts.py / log_watcher.py / hotkeys.py / tray.py
+└── tools/                    # mc_kb_lookup.py / mc_save_info.py（严格只读）
 ```
 
 ## License

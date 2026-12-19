@@ -42,8 +42,9 @@ if (-not (Test-Path "$SvDir\model.int8.onnx")) {
     Remove-Item $Tar -Force
 }
 
-# 3. Build local MC knowledge base & icon & default config
+# 3. Build local MC knowledge base, 2D/3D skins, icon & default config
 & $Py "$Root\scripts\make_icon.py"
+& $Py "$Root\scripts\build_3d_skins.py"
 if (-not (Test-Path "$Root\config.json")) {
     Copy-Item "$Root\config.example.json" "$Root\config.json"
 }
@@ -53,14 +54,29 @@ try {
     Write-Warning "Auto KB build skipped: $_"
 }
 
-# 4. Create Desktop shortcut
+# 4. Install Mineflayer companion bot dependencies (pure JS, zero extra items)
+if (Get-Command npm -ErrorAction SilentlyContinue) {
+    Write-Host "Installing Mineflayer bot dependencies..."
+    Push-Location "$Root\bot"
+    npm install --no-audit --no-fund
+    Pop-Location
+} else {
+    Write-Warning "Node.js/npm not found; skipping in-game bot dependencies."
+}
+
+# 5. Optional: download ViaProxy 3.5.1 bridge & CPM 26.2 mod
+try { & $Py "$Root\scripts\setup_viaproxy.py" } catch { Write-Warning "ViaProxy download skipped: $_" }
+try { & $Py "$Root\scripts\setup_cpm.py" } catch { Write-Warning "CPM mod install skipped: $_" }
+
+# 6. Create Desktop shortcut (using transparent anime chibi icon if present)
 $Desktop = [Environment]::GetFolderPath("Desktop")
 $Wsh = New-Object -ComObject WScript.Shell
 $Lnk = $Wsh.CreateShortcut((Join-Path $Desktop "启动MC陪玩.lnk"))
 $Lnk.TargetPath = "$Root\start_mc_companion.vbs"
 $Lnk.WorkingDirectory = $Root
-$Lnk.IconLocation = "$Root\assets\icon.ico"
-$Lnk.Description = "启动 MC AGY 语音陪玩搭子（默认静音，Alt+V 开始收音）"
+$IconPath = if (Test-Path "$Root\assets\icon_chibi.ico") { "$Root\assets\icon_chibi.ico" } else { "$Root\assets\icon.ico" }
+$Lnk.IconLocation = $IconPath
+$Lnk.Description = "启动 MC 26.2 AGY 陪玩控制台与语音搭子（Alt+P 控制面板 · Alt+V 语音）"
 $Lnk.Save()
 
 Write-Host "Setup complete! Ensure Antigravity CLI (`agy`) is installed & signed in, then double-click 启动MC陪玩 on your Desktop."

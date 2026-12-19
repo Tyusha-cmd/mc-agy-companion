@@ -1,0 +1,362 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>晓伊 · MC 26.2 陪玩控制台</title>
+  <link rel="icon" href="/api/assets/icon.png" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="aurora-bg" aria-hidden="true">
+    <div class="orb orb-mint"></div>
+    <div class="orb orb-cyan"></div>
+    <div class="orb orb-lavender"></div>
+  </div>
+
+  <div class="app-shell">
+    <!-- Top Header -->
+    <header class="topbar glass">
+      <div class="brand">
+        <div class="avatar-ring">
+          <img src="/api/assets/avatar.png" alt="晓伊头像" />
+          <span class="live-dot" id="top-live-dot"></span>
+        </div>
+        <div>
+          <div class="brand-title">晓伊 · MC 26.2 陪玩控制台</div>
+          <div class="status-pills">
+            <span class="pill" id="pill-brain">AGY 主脑</span>
+            <span class="pill" id="pill-mic">已静音</span>
+            <span class="pill" id="pill-vision">智能看屏</span>
+            <span class="pill" id="pill-bot">未进游戏</span>
+            <span class="pill" id="pill-cpm">CPM 3D</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <button class="btn primary" id="btn-bot-connect" onclick="toggleBotConnect()">一键连接实体伙伴</button>
+        <button class="btn" id="btn-mic" onclick="sendCmd('toggle_mic')">开麦 (Alt+V)</button>
+        <button class="btn" onclick="sendCmd('look_now')">看一眼屏幕 (Alt+C)</button>
+        <button class="btn ghost" onclick="sendCmd('reset_session')">重置记忆</button>
+      </div>
+    </header>
+
+    <!-- Main 2-Column Layout -->
+    <main class="workspace">
+      <!-- Left Sidebar: 3D Character Stage + Quick Actions -->
+      <aside class="sidebar">
+        <section class="glass card stage-card">
+          <div class="card-head">
+            <div>
+              <div class="card-title">形象舞台 · Slim 3D</div>
+              <div class="card-sub" id="stage-variant-label">3D 薄荷少女（CPM）</div>
+            </div>
+            <button class="btn xs" id="btn-stage-mode" onclick="toggleStageMode()">影棚四视图</button>
+          </div>
+
+          <div class="stage-viewport" id="stage-viewport">
+            <div class="stage-hint" id="stage-hint">拖动 360° 旋转</div>
+            <div class="mc-stage" id="mc-stage">
+              <div class="mc-rig" id="mc-rig"></div>
+            </div>
+            <img class="studio-img hidden" id="studio-img" src="/api/assets/xiaoyi_preview.png" alt="4视角影棚预览" />
+          </div>
+
+          <div class="skin-switch-row">
+            <button class="seg-btn active" data-skin="mint_3d" onclick="switchSkin('mint_3d')">薄荷 3D</button>
+            <button class="seg-btn" data-skin="starry_3d" onclick="switchSkin('starry_3d')">星空裙 3D</button>
+            <button class="seg-btn" data-skin="vanilla_2d" onclick="switchSkin('vanilla_2d')">原版 2D</button>
+          </div>
+
+          <div class="cpm-links">
+            <a class="text-link" href="/api/assets/xiaoyi_mint_3d.cpmproject" download>下载薄荷 .cpmproject</a>
+            <a class="text-link" href="/api/assets/xiaoyi_starry_3d.cpmproject" download>下载星空 .cpmproject</a>
+          </div>
+          <div class="mini-status" id="cpm-status-line">正在检测 CPM 26.2 模组…</div>
+        </section>
+
+        <!-- Vitals & Location -->
+        <section class="glass card vitals-card">
+          <div class="vital-row">
+            <span class="vital-label">生命值</span>
+            <div class="bar"><div class="bar-fill hp" id="bar-hp" style="width:100%"></div></div>
+            <span class="vital-num" id="val-hp">--</span>
+          </div>
+          <div class="vital-row">
+            <span class="vital-label">饱食度</span>
+            <div class="bar"><div class="bar-fill food" id="bar-food" style="width:100%"></div></div>
+            <span class="vital-num" id="val-food">--</span>
+          </div>
+          <div class="meta-grid">
+            <div><span>当前坐标</span><strong id="meta-pos">未连接</strong></div>
+            <div><span>玩家距离</span><strong id="meta-dist">--</strong></div>
+            <div><span>世界时间</span><strong id="meta-time">--</strong></div>
+            <div><span>当前模型</span><strong id="meta-model">Helium Med</strong></div>
+          </div>
+        </section>
+
+        <!-- Quick Bot Actions + Emotes -->
+        <section class="glass card actions-card">
+          <div class="card-head compact">
+            <div class="card-title">快捷行动</div>
+            <span class="badge-soft">零额外物品</span>
+          </div>
+          <div class="quick-grid">
+            <button class="chip-btn" onclick="botAction({action:'tp'})">传到身边</button>
+            <button class="chip-btn" onclick="botAction({action:'follow'})">跟我来</button>
+            <button class="chip-btn" id="btn-guard" onclick="botAction({action:'guard'})">护卫开关</button>
+            <button class="chip-btn" onclick="botAction({action:'mine',target:'iron_ore',count:4})">挖铁矿</button>
+            <button class="chip-btn" onclick="botAction({action:'chop',count:4})">砍树补苗</button>
+            <button class="chip-btn" onclick="botAction({action:'torch'})">插火把</button>
+            <button class="chip-btn" onclick="botAction({action:'fish',count:2})">去钓鱼</button>
+            <button class="chip-btn" onclick="botAction({action:'chest'})">存箱子</button>
+            <button class="chip-btn" onclick="botAction({action:'sleep'})">去睡觉</button>
+            <button class="chip-btn danger-soft" onclick="botAction({action:'stop'})">原地停下</button>
+          </div>
+          <div class="emote-row">
+            <button class="emote-btn" onclick="botAction({action:'emote',target:'happy'})" title="开心">开心</button>
+            <button class="emote-btn" onclick="botAction({action:'emote',target:'wave'})" title="招手">招手</button>
+            <button class="emote-btn" onclick="botAction({action:'emote',target:'shy'})" title="害羞">害羞</button>
+            <button class="emote-btn" onclick="botAction({action:'emote',target:'starry'})" title="星星眼">星星眼</button>
+            <button class="emote-btn" onclick="botAction({action:'emote',target:'hug'})" title="抱抱">抱抱</button>
+            <button class="emote-btn" onclick="botAction({action:'emote',target:'angry'})" title="气鼓鼓">气鼓鼓</button>
+          </div>
+        </section>
+      </aside>
+
+      <!-- Right Main Workspace -->
+      <section class="main-panel">
+        <nav class="tab-bar glass">
+          <button class="tab-btn active" data-tab="overview" onclick="switchTab('overview')">伴玩动态与背包</button>
+          <button class="tab-btn" data-tab="brain" onclick="switchTab('brain')">大脑 · 看屏 · 备用API</button>
+          <button class="tab-btn" data-tab="bot" onclick="switchTab('bot')">联机桥接与开关</button>
+          <button class="tab-btn" data-tab="logs" onclick="switchTab('logs')">实时日志与诊断</button>
+        </nav>
+
+        <!-- TAB 1: Overview / Timeline / Backpack / Chat -->
+        <div class="tab-pane active" id="tab-overview">
+          <div class="glass card">
+            <div class="card-head">
+              <div>
+                <div class="card-title">正在进行 & 多步任务</div>
+                <div class="card-sub" id="task-summary">当前空闲 · 随时语音或在这里喊我</div>
+              </div>
+              <span class="pill soft" id="vision-hint-pill">联机后自动省流停看屏</span>
+            </div>
+            <div class="steps-wrap" id="task-steps">
+              <div class="empty-tip">暂时没有执行中的实体任务。你可以点左侧「跟我来 / 挖铁矿」，或者直接开麦聊天。</div>
+            </div>
+            <div class="chat-composer">
+              <input type="text" id="chat-input" placeholder="直接对晓伊说句话，或发指令（如：帮我挖点铁 / 思考调高 / 联机别看屏）…" onkeydown="if(event.key==='Enter')sendChatInput()" />
+              <button class="btn primary" onclick="sendChatInput()">发送</button>
+            </div>
+          </div>
+
+          <div class="glass card">
+            <div class="card-head">
+              <div>
+                <div class="card-title" id="inv-title">随身 36 格背包 / 存档实况</div>
+                <div class="card-sub" id="inv-subtitle">实体连接后实时显示背包与装备；离线时展示存档只读速览</div>
+              </div>
+              <span class="pill soft" id="inv-count">离线模式</span>
+            </div>
+            <div id="save-overview" class="save-grid"></div>
+            <div id="backpack-section" class="hidden">
+              <div class="equip-strip" id="equip-strip"></div>
+              <div class="inv-grid" id="inv-grid"></div>
+            </div>
+          </div>
+
+          <div class="glass card chat-card">
+            <div class="card-head compact">
+              <div class="card-title">实时对话与字幕流</div>
+              <span class="card-sub" id="usage-mini">等待对话…</span>
+            </div>
+            <div class="chat-feed" id="chat-feed">
+              <div class="empty-tip">还没有对话记录。按 Alt+V 开麦、在 MC 聊天框打字，或在上方直接发送消息即可开始。</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- TAB 2: Brain / Smart Vision / Fallback API -->
+        <div class="tab-pane" id="tab-brain">
+          <div class="glass card">
+            <div class="card-head">
+              <div>
+                <div class="card-title">智能看屏模式（省 AGY 额度）</div>
+                <div class="card-sub">和你进游戏联机时，默认自动停用周期截屏，改用实体 3D 坐标/背包/怪物感知</div>
+              </div>
+            </div>
+            <div class="mode-cards">
+              <button class="mode-card" data-vision="smart" onclick="setVisionMode('smart')">
+                <strong>智能省流（推荐）</strong>
+                <span>进游戏后自动关闭定时看屏；离线看你玩时恢复看屏；按 Alt+C 仍可临时看一眼</span>
+              </button>
+              <button class="mode-card" data-vision="always" onclick="setVisionMode('always')">
+                <strong>始终看屏</strong>
+                <span>无论是否联机，都按频率截屏观察你的 MC 画面（视觉体验最全，额度消耗更高）</span>
+              </button>
+              <button class="mode-card" data-vision="off" onclick="setVisionMode('off')">
+                <strong>关闭看屏</strong>
+                <span>仅在你手动按 Alt+C 或明确说「看屏幕」时才截屏，其余全程纯文字/状态对话</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="glass card">
+            <div class="card-head">
+              <div class="card-title">AGY 主脑 · 频率 · 人设 · 声线</div>
+              <button class="btn primary sm" onclick="saveBrainConfig()">保存并应用</button>
+            </div>
+            <div class="form-grid">
+              <label>主脑模型（消耗 AGY 额度）
+                <select id="cfg-model">
+                  <option value="gemini-helium">Helium（均衡推荐）</option>
+                  <option value="gemini-4-hydrogen">Hydrogen（轻量快速）</option>
+                  <option value="gemini-4-neon">Neon（高智商推理）</option>
+                  <option value="gemini-4-carbon">Carbon（旗舰深度）</option>
+                </select>
+              </label>
+              <label>思考强度
+                <select id="cfg-effort">
+                  <option value="low">Low（极速省流）</option>
+                  <option value="medium">Medium（推荐均衡）</option>
+                  <option value="high">High（更聪明）</option>
+                  <option value="xhigh">XHigh（最高深度）</option>
+                </select>
+              </label>
+              <label>主动看屏频率
+                <select id="cfg-interval">
+                  <option value="20">高频 · 每 20 秒</option>
+                  <option value="40">较快 · 每 40 秒</option>
+                  <option value="60">中频 · 每 60 秒</option>
+                  <option value="120">低频 · 每 120 秒</option>
+                </select>
+              </label>
+              <label>对话人设
+                <select id="cfg-persona">
+                  <option value="lively">活泼搭子（嘴碎损友）</option>
+                  <option value="gentle">温柔姐姐（情绪价值）</option>
+                  <option value="pro">冷静生电（效率优先）</option>
+                </select>
+              </label>
+              <label>TTS 音色
+                <select id="cfg-voice">
+                  <option value="zh-CN-XiaoyiNeural">晓伊（活泼女声）</option>
+                  <option value="zh-CN-XiaoxiaoNeural">晓晓（温柔女声）</option>
+                  <option value="zh-CN-XiaohanNeural">晓涵（干练女声）</option>
+                  <option value="zh-CN-YunxiNeural">云希（阳光男声）</option>
+                </select>
+              </label>
+              <label class="inline-action">音色试听
+                <button class="btn" type="button" onclick="sendCmd('test_voice')">试听当前音色</button>
+              </label>
+            </div>
+            <div class="toggle-strip">
+              <label class="switch-row"><input type="checkbox" id="cfg-proactive" /><span>开启主动搭话（Alt+X）</span></label>
+              <label class="switch-row"><input type="checkbox" id="cfg-local-chatter" /><span>0ms 本地事件搭话（下雨/天黑/低血量不耗额度）</span></label>
+            </div>
+          </div>
+
+          <div class="glass card">
+            <div class="card-head">
+              <div>
+                <div class="card-title">备用 API 自动回退链</div>
+                <div class="card-sub">平时 100% 走你的 AGY 额度；仅当 AGY 超时/报错/限流时自动切换备用模型并可一键测速</div>
+              </div>
+              <label class="switch-row compact"><input type="checkbox" id="cfg-fb-enabled" onchange="saveFallbackConfig()" /><span>启用回退</span></label>
+            </div>
+            <div id="fallback-list" class="fallback-list"></div>
+            <div class="card-footer">
+              <button class="btn primary sm" onclick="saveFallbackConfig()">保存备用 API 配置</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- TAB 3: Bot / ViaProxy / Toggles -->
+        <div class="tab-pane" id="tab-bot">
+          <div class="glass card">
+            <div class="card-head">
+              <div>
+                <div class="card-title">MC 26.2 局域网实体桥接（零额外物品）</div>
+                <div class="card-sub">在单人档点击「对局域网开放」后，这里会自动捕获端口；通过 ViaProxy 3.5.1 无损桥接 26.2</div>
+              </div>
+              <span class="pill soft" id="lan-detect-pill">等待局域网端口…</span>
+            </div>
+            <div class="form-grid">
+              <label>服务器地址<input type="text" id="cfg-bot-host" placeholder="127.0.0.1" /></label>
+              <label>MC 局域网端口<input type="number" id="cfg-bot-port" placeholder="25565" /></label>
+              <label>实体伙伴昵称<input type="text" id="cfg-bot-user" placeholder="Xiaoyi" /></label>
+              <label>主人玩家 ID（留空自动识别）<input type="text" id="cfg-bot-owner" placeholder="自动识别" /></label>
+              <label>桥接模式
+                <select id="cfg-bot-bridge">
+                  <option value="viaproxy">ViaProxy 26.2 自动桥接（推荐）</option>
+                  <option value="direct">直连（仅 26.1 以下协议）</option>
+                </select>
+              </label>
+              <label>ViaProxy 本地端口<input type="number" id="cfg-bot-bridge-port" placeholder="25566" /></label>
+            </div>
+            <div class="card-footer spread">
+              <div class="mini-status" id="vp-status-line">正在检测 ViaProxy 与 Node.js 环境…</div>
+              <div class="btn-group">
+                <button class="btn" onclick="setupComponent('viaproxy')">下载 / 修复 ViaProxy</button>
+                <button class="btn" onclick="setupComponent('cpm')">安装 CPM 26.2 模组</button>
+                <button class="btn primary" onclick="saveBotConfig()">保存联机配置</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="glass card">
+            <div class="card-head"><div class="card-title">陪伴行为与桌面开关</div></div>
+            <div class="toggles-grid">
+              <label class="switch-row"><input type="checkbox" id="cfg-bot-guard" /><span>怪物靠近自动护卫</span></label>
+              <label class="switch-row"><input type="checkbox" id="cfg-bot-torch" /><span>光线过暗自动插火把</span></label>
+              <label class="switch-row"><input type="checkbox" id="cfg-bot-sleep" /><span>夜晚提醒 / 配合睡觉</span></label>
+              <label class="switch-row"><input type="checkbox" id="cfg-bot-eat" /><span>饿了自动吃背包食物</span></label>
+              <label class="switch-row"><input type="checkbox" id="cfg-bot-chat" /><span>回复同步发到 MC 聊天栏</span></label>
+              <label class="switch-row"><input type="checkbox" id="cfg-cpm-emotes" /><span>说话时同步 CPM 3D 动作</span></label>
+              <label class="switch-row"><input type="checkbox" id="cfg-hud-enabled" /><span>显示游戏内毛玻璃浮层 HUD</span></label>
+              <label class="switch-row"><input type="checkbox" id="cfg-open-panel" /><span>启动时自动弹出本控制台</span></label>
+              <label class="switch-row"><input type="checkbox" id="cfg-start-muted" /><span>启动默认静音</span></label>
+            </div>
+            <div class="card-footer">
+              <button class="btn primary sm" onclick="saveBotConfig()">应用开关</button>
+            </div>
+          </div>
+
+          <div class="glass card">
+            <div class="card-head"><div class="card-title">全局快捷键速查</div></div>
+            <div class="hotkey-grid">
+              <div><kbd>Alt+V</kbd><span>开启 / 暂停持续语音对话</span></div>
+              <div><kbd>Alt+X</kbd><span>开启 / 关闭主动看屏搭话</span></div>
+              <div><kbd>Alt+C</kbd><span>立刻看一眼屏幕 / 打断 AI 播报</span></div>
+              <div><kbd>Alt+P</kbd><span>打开 / 唤起本独立控制台</span></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- TAB 4: Logs & Telemetry -->
+        <div class="tab-pane" id="tab-logs">
+          <div class="glass card">
+            <div class="card-head">
+              <div>
+                <div class="card-title">运行日志与缓存遥测</div>
+                <div class="card-sub" id="telemetry-line">AGY 会话状态 · 缓存命中率 · 延迟监控</div>
+              </div>
+              <div class="btn-group">
+                <button class="btn sm" onclick="loadLogs()">立即刷新</button>
+                <button class="btn sm" onclick="sendCmd('show_guide')">重放启动引导卡片</button>
+              </div>
+            </div>
+            <pre class="log-box" id="log-box">正在加载日志…</pre>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <div class="toast-host" id="toast-host"></div>
+  <script src="/app.js"></script>
+</body>
+</html>

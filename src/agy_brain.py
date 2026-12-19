@@ -265,6 +265,8 @@ class AgyBrain:
                 "duration_sec": round(dt, 2),
                 "conversation_id": self.conversation_id,
                 "usage": usage,
+                "raw_response": response_text,
+                "structured_output": structured_out,
             }
 
             if status != "SUCCESS":

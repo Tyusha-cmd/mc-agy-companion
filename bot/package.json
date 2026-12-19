@@ -1,0 +1,18 @@
+{
+  "name": "mc-agy-companion-bot",
+  "version": "2.0.0",
+  "description": "Zero-extra-item Mineflayer in-game companion bot for MC 26.2 (via ViaProxy bridge)",
+  "type": "module",
+  "main": "src/index.js",
+  "scripts": {
+    "start": "node src/index.js",
+    "check": "node --check src/index.js && node --check src/state.js && node --check src/body.js && node --check src/skills.js"
+  },
+  "dependencies": {
+    "mineflayer": "^4.39.1",
+    "mineflayer-pathfinder": "^2.4.5",
+    "mineflayer-pvp": "^1.3.2",
+    "mineflayer-collectblock": "^1.6.0",
+    "mineflayer-auto-eat": "^5.0.0"
+  }
+}

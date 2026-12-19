@@ -21,6 +21,17 @@ PLAYER_CHAT_CLIENT_RE = re.compile(
 PLAYER_CHAT_SERVER_RE = re.compile(
     r"\[Server thread/INFO\]:\s*<([^>]+)>\s+(.+)$"
 )
+LAN_PORT_RES = (
+    re.compile(r"Local game hosted on port\s+(\d+)", re.IGNORECASE),
+    re.compile(r"本地游戏已在端口\s*(\d+)\s*上开启"),
+    re.compile(r"Started serving on\s+(\d+)", re.IGNORECASE),
+    re.compile(r"已在端口\s*(\d+)\s*上开始提供服务"),
+)
+PLAYER_LOGIN_RES = (
+    re.compile(r"\[Server thread/INFO\]:\s*([A-Za-z0-9_]{2,16})\[/[^\]]+\]\s*logged in"),
+    re.compile(r"\[Server thread/INFO\]:\s*([A-Za-z0-9_]{2,16})\s+joined the game"),
+    re.compile(r"\[CHAT\]\s*([A-Za-z0-9_]{2,16})\s*(?:加入了游戏|joined the game)"),
+)
 
 ADVANCEMENT_KEYWORDS = (
     "has made the advancement",
@@ -73,7 +84,7 @@ DEATH_PATTERNS = (
 
 @dataclass
 class LogEvent:
-    kind: str  # "chat" | "advancement" | "death"
+    kind: str  # "chat" | "advancement" | "death" | "lan_opened" | "player_joined"
     text: str
     raw: str
 
@@ -85,7 +96,32 @@ class LogWatcher:
         self._offset = 0
         self._recent: deque[str] = deque(maxlen=12)
         self._seen_recent: deque[str] = deque(maxlen=20)
+        self.last_lan_port: int | None = None
+        self.detected_player: str = ""
+        self._scan_existing_hints()
         self.seek_to_end()
+
+    def _scan_existing_hints(self) -> None:
+        """Read tail of existing latest.log to discover active LAN port and player name."""
+        if not self.log_path.exists():
+            return
+        try:
+            size = self.log_path.stat().st_size
+            with open(self.log_path, "rb") as f:
+                if size > 65536:
+                    f.seek(size - 65536)
+                tail = f.read().decode("utf-8", errors="replace")
+            for line in tail.splitlines():
+                for r in LAN_PORT_RES:
+                    m = r.search(line)
+                    if m:
+                        self.last_lan_port = int(m.group(1))
+                for r in PLAYER_LOGIN_RES:
+                    m = r.search(line)
+                    if m:
+                        self.detected_player = m.group(1)
+        except OSError:
+            pass
 
     def seek_to_end(self) -> None:
         if self.log_path.exists():
@@ -127,6 +163,25 @@ class LogWatcher:
             if "[CHAT]" in clean or "logged in" in clean or "left the game" in clean or "Server thread/INFO" in clean:
                 if "Can't keep up" not in clean and "Loaded" not in clean:
                     self._recent.append(clean[-180:])
+
+            # Detect LAN open port (EN / ZH)
+            for lr in LAN_PORT_RES:
+                lm = lr.search(clean)
+                if lm:
+                    port_num = int(lm.group(1))
+                    self.last_lan_port = port_num
+                    events.append(LogEvent(kind="lan_opened", text=str(port_num), raw=clean))
+                    break
+
+            # Detect player login name
+            for pr in PLAYER_LOGIN_RES:
+                pm = pr.search(clean)
+                if pm:
+                    pname = pm.group(1)
+                    if not self.detected_player:
+                        self.detected_player = pname
+                    events.append(LogEvent(kind="player_joined", text=pname, raw=clean))
+                    break
 
             # Skip player-spoken chatter unless it's @ai
             msg = self._match_chat_trigger(clean)

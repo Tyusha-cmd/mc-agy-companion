@@ -64,6 +64,9 @@ class CompanionTray:
 
     def _build_menu(self) -> pystray.Menu:
         return pystray.Menu(
+            pystray.MenuItem("打开独立控制面板 (Alt+P)", lambda: self.actions["open_panel"](), default=True),
+            pystray.MenuItem("连接 / 断开实体伙伴", lambda: self.actions["toggle_bot"]()),
+            pystray.Menu.SEPARATOR,
             pystray.MenuItem("切换收音 (Alt+V)", lambda: self.actions["toggle_mic"]()),
             pystray.MenuItem("切换主动看屏 (Alt+X)", lambda: self.actions["toggle_proactive"]()),
             pystray.MenuItem("立刻看屏 / 打断 (Alt+C)", lambda: self.actions["look_now"]()),

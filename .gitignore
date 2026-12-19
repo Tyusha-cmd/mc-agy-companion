@@ -11,6 +11,9 @@ models/
 kb/
 runtime/
 config.json
+bot/node_modules/
+bot/package-lock.json
+runtime/viaproxy/
 
 # OS / Editor
 Thumbs.db

@@ -1,4 +1,4 @@
-"""Win32 global hotkeys (Alt+V / Alt+X / Alt+C) via dedicated RegisterHotKey message loop."""
+"""Win32 global hotkeys (Alt+V / Alt+X / Alt+C / Alt+P) via dedicated RegisterHotKey message loop."""
 
 from __future__ import annotations
 
@@ -18,11 +18,12 @@ WM_QUIT = 0x0012
 VK_V = 0x56
 VK_X = 0x58
 VK_C = 0x43
+VK_P = 0x50
 
 
 class HotkeyManager:
     def __init__(self, callbacks: dict[str, Callable[[], None]]) -> None:
-        """callbacks keys: 'toggle_mic', 'toggle_proactive', 'look_now'."""
+        """callbacks keys: 'toggle_mic', 'toggle_proactive', 'look_now', 'open_panel'."""
         self.callbacks = callbacks
         self._thread: threading.Thread | None = None
         self._thread_id: int | None = None
@@ -51,6 +52,7 @@ class HotkeyManager:
             (1, "toggle_mic", MOD_ALT | MOD_NOREPEAT, VK_V),
             (2, "toggle_proactive", MOD_ALT | MOD_NOREPEAT, VK_X),
             (3, "look_now", MOD_ALT | MOD_NOREPEAT, VK_C),
+            (4, "open_panel", MOD_ALT | MOD_NOREPEAT, VK_P),
         ]
         id_to_name: dict[int, str] = {}
         for hid, name, mods, vk in bindings:

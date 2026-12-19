@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import json
 import os
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
+from typing import Any
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 CONFIG_PATH = ROOT_DIR / "config.json"
@@ -115,6 +116,79 @@ FREQ_ALIASES: dict[str, int] = {
     "安静": 120,
 }
 
+VISION_MODES: dict[str, str] = {
+    "smart": "智能省流",
+    "always": "始终看屏",
+    "off": "关闭看屏",
+}
+
+VISION_MODE_ALIASES: dict[str, str] = {
+    "smart": "smart",
+    "auto": "smart",
+    "智能": "smart",
+    "省流": "smart",
+    "always": "always",
+    "on": "always",
+    "始终": "always",
+    "一直看屏": "always",
+    "开启": "always",
+    "off": "off",
+    "关闭": "off",
+    "不看屏": "off",
+}
+
+SKIN_VARIANTS: dict[str, str] = {
+    "mint_3d": "3D 薄荷少女",
+    "starry_3d": "3D 星空裙",
+    "vanilla_2d": "原版 2D 皮肤",
+}
+
+
+def default_fallback_providers() -> dict[str, dict[str, Any]]:
+    return {
+        "deepseek": {
+            "label": "DeepSeek",
+            "enabled": False,
+            "base_url": "https://api.deepseek.com/v1",
+            "model": "deepseek-chat",
+            "api_key": "",
+        },
+        "glm": {
+            "label": "智谱 GLM",
+            "enabled": False,
+            "base_url": "https://open.bigmodel.cn/api/paas/v4",
+            "model": "glm-4-flash",
+            "api_key": "",
+        },
+        "gemini": {
+            "label": "Gemini API",
+            "enabled": False,
+            "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+            "model": "gemini-2.5-flash",
+            "api_key": "",
+        },
+        "custom": {
+            "label": "自定义 / Ollama",
+            "enabled": False,
+            "base_url": "http://127.0.0.1:11434/v1",
+            "model": "qwen2.5:7b",
+            "api_key": "",
+        },
+    }
+
+
+def _merge_fallback_providers(raw: Any) -> dict[str, dict[str, Any]]:
+    merged = default_fallback_providers()
+    if not isinstance(raw, dict):
+        return merged
+    for key, default_cfg in merged.items():
+        val = raw.get(key)
+        if isinstance(val, dict):
+            for field_name in ("label", "enabled", "base_url", "model", "api_key"):
+                if field_name in val and val[field_name] is not None:
+                    default_cfg[field_name] = val[field_name]
+    return merged
+
 
 def resolve_model_slug(base_model: str, effort: str) -> str:
     """Resolve (base_model, effort) into exact `agy models` slug (e.g. gemini-helium-medium)."""
@@ -145,6 +219,69 @@ class CompanionConfig:
     only_capture_when_mc_foreground: bool = True
     mc_log_path: str = ""
     use_json_schema: bool = False
+    # v2.0: Smart vision & 0ms local event chatter
+    vision_mode: str = "smart"  # "smart" | "always" | "off"
+    local_event_chatter: bool = True
+    # v2.0: Desktop Control Panel & HUD
+    panel_port: int = 8780
+    open_panel_on_start: bool = True
+    hud_enabled: bool = True
+    # v2.0: In-game MC 26.2 Bot & ViaProxy bridge (zero extra items)
+    bot_enabled: bool = False
+    bot_host: str = "127.0.0.1"
+    bot_port: int = 25565
+    bot_api_port: int = 8781
+    bot_username: str = "Xiaoyi"
+    bot_owner: str = ""
+    bot_bridge_mode: str = "viaproxy"  # "viaproxy" | "direct"
+    bot_bridge_port: int = 25566
+    bot_target_version: str = "26.2"
+    bot_guard_enabled: bool = True
+    bot_auto_torch: bool = True
+    bot_auto_sleep: bool = True
+    bot_auto_eat: bool = True
+    bot_chat_reply: bool = True
+    # v2.0: CPM 3D skin & emote sync
+    skin_variant: str = "mint_3d"  # "mint_3d" | "starry_3d" | "vanilla_2d"
+    cpm_emotes_enabled: bool = True
+    # v2.0: Optional fallback API chain (only when AGY CLI fails / hits quota)
+    fallback_enabled: bool = False
+    fallback_order: list[str] = field(default_factory=lambda: ["deepseek", "glm", "gemini", "custom"])
+    fallback_providers: dict[str, dict[str, Any]] = field(default_factory=default_fallback_providers)
+
+
+def resolve_mc_instance_from_config(cfg: CompanionConfig) -> Path:
+    """Derive MC instance root from cfg.mc_log_path if valid, else auto-detect."""
+    if cfg.mc_log_path:
+        p = Path(cfg.mc_log_path)
+        # .../Instances/<Name>/logs/latest.log
+        if p.parent.name.lower() == "logs" and p.parent.parent.exists():
+            return p.parent.parent
+    return detect_default_mc_instance()
+
+
+def mask_secret(val: str) -> str:
+    s = str(val or "")
+    if not s:
+        return ""
+    if len(s) <= 8:
+        return "*" * len(s)
+    return f"{s[:3]}{'*' * min(10, len(s) - 7)}{s[-4:]}"
+
+
+def config_to_public_dict(cfg: CompanionConfig) -> dict[str, Any]:
+    """Serialize config with API keys masked for browser control panel."""
+    data = asdict(cfg)
+    providers = {}
+    for k, v in (data.get("fallback_providers") or {}).items():
+        item = dict(v)
+        raw_key = str(item.get("api_key") or "")
+        item["has_key"] = bool(raw_key)
+        item["api_key_masked"] = mask_secret(raw_key)
+        item["api_key"] = ""
+        providers[k] = item
+    data["fallback_providers"] = providers
+    return data
 
 
 def load_config() -> CompanionConfig:
@@ -164,6 +301,19 @@ def load_config() -> CompanionConfig:
                 m = m[: -len(suf)]
                 break
         merged["model"] = MODEL_ALIASES.get(m.lower(), m)
+        if str(merged.get("vision_mode") or "").lower() not in VISION_MODES:
+            merged["vision_mode"] = "smart"
+        else:
+            merged["vision_mode"] = str(merged["vision_mode"]).lower()
+        if str(merged.get("skin_variant") or "") not in SKIN_VARIANTS:
+            merged["skin_variant"] = "mint_3d"
+        if str(merged.get("bot_bridge_mode") or "").lower() not in ("viaproxy", "direct"):
+            merged["bot_bridge_mode"] = "viaproxy"
+        else:
+            merged["bot_bridge_mode"] = str(merged["bot_bridge_mode"]).lower()
+        if not isinstance(merged.get("fallback_order"), list) or not merged["fallback_order"]:
+            merged["fallback_order"] = ["deepseek", "glm", "gemini", "custom"]
+        merged["fallback_providers"] = _merge_fallback_providers(merged.get("fallback_providers"))
         return CompanionConfig(**merged)
     except Exception:
         cfg = CompanionConfig(mc_log_path=detect_default_mc_log_path())

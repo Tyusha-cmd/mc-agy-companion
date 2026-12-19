@@ -11,5 +11,63 @@
   "chat_prefix": "",
   "only_capture_when_mc_foreground": true,
   "mc_log_path": "",
-  "use_json_schema": false
+  "use_json_schema": false,
+  "vision_mode": "smart",
+  "local_event_chatter": true,
+  "panel_port": 8780,
+  "open_panel_on_start": true,
+  "hud_enabled": true,
+  "bot_enabled": false,
+  "bot_host": "127.0.0.1",
+  "bot_port": 25565,
+  "bot_api_port": 8781,
+  "bot_username": "Xiaoyi",
+  "bot_owner": "",
+  "bot_bridge_mode": "viaproxy",
+  "bot_bridge_port": 25566,
+  "bot_target_version": "26.2",
+  "bot_guard_enabled": true,
+  "bot_auto_torch": true,
+  "bot_auto_sleep": true,
+  "bot_auto_eat": true,
+  "bot_chat_reply": true,
+  "skin_variant": "mint_3d",
+  "cpm_emotes_enabled": true,
+  "fallback_enabled": false,
+  "fallback_order": [
+    "deepseek",
+    "glm",
+    "gemini",
+    "custom"
+  ],
+  "fallback_providers": {
+    "deepseek": {
+      "label": "DeepSeek",
+      "enabled": false,
+      "base_url": "https://api.deepseek.com/v1",
+      "model": "deepseek-chat",
+      "api_key": ""
+    },
+    "glm": {
+      "label": "智谱 GLM",
+      "enabled": false,
+      "base_url": "https://open.bigmodel.cn/api/paas/v4",
+      "model": "glm-4-flash",
+      "api_key": ""
+    },
+    "gemini": {
+      "label": "Gemini API",
+      "enabled": false,
+      "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+      "model": "gemini-2.5-flash",
+      "api_key": ""
+    },
+    "custom": {
+      "label": "自定义 / Ollama",
+      "enabled": false,
+      "base_url": "http://127.0.0.1:11434/v1",
+      "model": "qwen2.5:7b",
+      "api_key": ""
+    }
+  }
 }
