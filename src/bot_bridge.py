@@ -56,6 +56,24 @@ FAST_BOT_PATTERNS: list[tuple[re.Pattern[str], dict[str, Any], str]] = [
 
 _CRAFT_RE = re.compile(r"^(?:合成|做个|做一个|帮我做)\s*([^\s，。！？!?,]{1,12})$")
 _SMELT_RE = re.compile(r"^(?:烧|熔炼|烤)\s*(\d{1,2})?\s*(?:个|块)?\s*([^\s，。！？!?,]{1,10})$")
+_LUMBER_RE = re.compile(
+    r"^(?:自动)?(?:帮我)?(?:去(?:森林|树林|林子))?(?:砍|伐)(?:点|几棵|几根)?\s*(\d{1,2})?\s*(?:棵|颗|株)?\s*(橡木|橡树|白桦|桦木|云杉|丛林|金合欢|深色橡木|黑橡木|樱花木|樱花|苍白橡木|红树)?\s*(?:树|木头|木)?(?:顺便|并|再)?(?:自动)?(?:捡树苗|拿树苗|收树苗)?(?:补种|种树|栽树)?$"
+)
+_ZH_WOOD_FAST: dict[str, str] = {
+    "橡木": "oak",
+    "橡树": "oak",
+    "白桦": "birch",
+    "桦木": "birch",
+    "云杉": "spruce",
+    "丛林": "jungle",
+    "金合欢": "acacia",
+    "深色橡木": "dark_oak",
+    "黑橡木": "dark_oak",
+    "樱花": "cherry",
+    "樱花木": "cherry",
+    "苍白橡木": "pale_oak",
+    "红树": "mangrove",
+}
 _ZH_ITEM_FAST: dict[str, str] = {
     "火把": "torch",
     "盾牌": "shield",
@@ -86,11 +104,22 @@ _ZH_ITEM_FAST: dict[str, str] = {
 def match_fast_bot_command(text: str) -> tuple[dict[str, Any], str] | None:
     """Match crisp direct commands so they execute in 0ms without burning LLM quota."""
     clean = re.sub(r"[，。！？!?,.\s]+$", "", (text or "").strip())
-    if not clean or len(clean) > 16:
+    if not clean or len(clean) > 22:
         return None
     for pat, action, ack in FAST_BOT_PATTERNS:
         if pat.match(clean):
             return dict(action), ack
+
+    lm = _LUMBER_RE.match(clean)
+    if lm and any(k in clean for k in ("砍树", "伐树", "树", "森林", "树林", "种树", "树苗")):
+        cnt = max(1, min(12, int(lm.group(1) or 4)))
+        raw_wood = (lm.group(2) or "").strip()
+        wood_id = _ZH_WOOD_FAST.get(raw_wood, "")
+        label = raw_wood if raw_wood else ""
+        return (
+            {"action": "lumber", "count": cnt, "target": wood_id, "seek_forest": True},
+            f"好嘞，我去森林连砍 {cnt} 棵{label}树（高树会自己爬/螺旋砍），砍完再回头捡树苗补种！",
+        )
 
     cm = _CRAFT_RE.match(clean)
     if cm:

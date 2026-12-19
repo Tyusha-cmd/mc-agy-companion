@@ -403,9 +403,19 @@ class TestAnimaleseAndMaterialDiffAndFastRouter(unittest.TestCase):
         self.assertEqual(match_fast_bot_command("穿装备")[0]["action"], "equip_best")
         self.assertEqual(match_fast_bot_command("收菜")[0]["action"], "farm")
         self.assertEqual(match_fast_bot_command("切森语")[0]["mode"], "animalese")
+        # v4.1 forest lumberjack fast commands
+        cmd_f = match_fast_bot_command("去森林砍树")
+        self.assertIsNotNone(cmd_f)
+        self.assertEqual((cmd_f[0]["action"], cmd_f[0]["seek_forest"]), ("lumber", True))
+        cmd_sp = match_fast_bot_command("帮我砍5棵云杉树")
+        self.assertIsNotNone(cmd_sp)
+        self.assertEqual((cmd_sp[0]["action"], cmd_sp[0]["count"], cmd_sp[0]["target"]), ("lumber", 5, "spruce"))
+        cmd_rp = match_fast_bot_command("自动砍树捡树苗种树")
+        self.assertIsNotNone(cmd_rp)
+        self.assertEqual(cmd_rp[0]["action"], "lumber")
 
         pr = PlanRunner()
-        for macro_id in ("iron_tools", "sort_chests", "rest_home", "gear_up_iron", "tidy_base", "night_prep"):
+        for macro_id in ("iron_tools", "forest_lumber", "lumber_forest", "sort_chests", "rest_home", "gear_up_iron", "tidy_base", "night_prep"):
             snap = pr.load_macro(macro_id)
             self.assertGreater(len(snap["steps"]), 0)
 

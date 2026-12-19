@@ -7,6 +7,7 @@ import { Vec3 } from 'vec3';
 import { isSafeId, isSafeUser, sanitizeChatText, stripNs, VALID_COMPANION_MODES } from './state.js';
 import { equipBestArmor, equipBestTool, equipBestWeapon } from './equip.js';
 import { recordChestContents, recursiveCraft, scanNearbyChests, smeltItem } from './crafting.js';
+import { LumberjackController } from './lumberjack.js';
 
 const { goals } = pkgPathfinder;
 
@@ -135,7 +136,14 @@ export class CompanionSkills {
       case 'mine':
         return this.mineResource(target || 'iron_ore', count);
       case 'chop':
-        return this.chopTree(count);
+      case 'lumber':
+      case 'forest_chop':
+        return this.chopForest(
+          safeCount(payload.trees ?? payload.count, 4, 1, 12),
+          target,
+          payload.seek_forest !== false,
+          Boolean(payload.return_to_origin)
+        );
       case 'torch':
         return this.placeTorch({ finishTask: false });
       case 'guard':
@@ -508,68 +516,45 @@ export class CompanionSkills {
   }
 
   async chopTree(count = 4) {
-    const bot = this.getBot();
+    return this.chopForest(count, '', true, false);
+  }
+
+  async chopForest(trees = 4, target = '', seekForest = true, returnToOrigin = false) {
     const token = this._nextToken();
     this.mode = 'chopping';
-    const logNames = BLOCK_ALIASES.wood;
-    const ids = logNames
-      .map((n) => bot.registry.blocksByName[n]?.id)
-      .filter((id) => typeof id === 'number');
-    this.store.setTask('chop', `砍树补苗 ×${count}`, [
-      { text: '寻找附近原木', status: 'active' },
-      { text: '砍伐并补种树苗', status: 'pending' },
-    ]);
+    const count = safeCount(trees, 4, 1, 12);
+    const controller = new LumberjackController(
+      this.getBot,
+      this.store,
+      () => this.stopToken !== token
+    );
 
     (async () => {
-      let chopped = 0;
-      let plantedSpot = null;
-      let saplingName = null;
       try {
-        for (let i = 0; i < count; i++) {
-          if (this.stopToken !== token) return;
-          const block = bot.findBlock({ matching: ids, maxDistance: 32 });
-          if (!block) break;
-          if (!plantedSpot) {
-            const below = bot.blockAt(block.position.offset(0, -1, 0));
-            if (below && (below.name.includes('dirt') || below.name.includes('grass') || below.name === 'mud')) {
-              plantedSpot = block.position.clone();
-              saplingName = SAPLING_FOR_LOG[block.name] || 'oak_sapling';
-            }
-          }
-          await equipBestTool(bot, block);
-          await bot.collectBlock.collect(block);
-          chopped += 1;
-        }
-        if (this.stopToken !== token) return;
-        if (plantedSpot && saplingName) {
-          const sap = bot.inventory.items().find(
-            (it) => it.name === saplingName || it.name.endsWith('_sapling') || it.name === 'mangrove_propagule',
-          );
-          if (sap) {
-            try {
-              if (bot.entity.position.distanceTo(plantedSpot) > 3.8) {
-                await bot.pathfinder.goto(new goals.GoalNear(plantedSpot.x, plantedSpot.y, plantedSpot.z, 2.2));
-              }
-              if (this.stopToken !== token) return;
-              await bot.equip(sap, 'hand');
-              const ground = bot.blockAt(plantedSpot.offset(0, -1, 0));
-              if (ground) await bot.placeBlock(ground, new Vec3(0, 1, 0));
-            } catch {}
-          }
-        }
+        const res = await controller.runForestHarvest({
+          trees: count,
+          target,
+          seekForest,
+          returnToOrigin,
+        });
         if (this.stopToken === token) {
-          this.store.finishTask('done', `已砍伐原木 ×${chopped}`);
+          this.store.finishTask(res.ok ? 'done' : 'warning', res.message || '砍树任务结束');
+          this.store.emitEvent('lumber_done', res.message || '砍树补苗完成');
           this.mode = 'idle';
         }
       } catch (err) {
         if (this.stopToken === token) {
-          this.store.finishTask('error', `砍树中断: ${err.message}`);
+          this.store.finishTask('error', `森林砍树中断: ${err.message}`);
           this.mode = 'idle';
         }
       }
     })();
 
-    return { ok: true, message: `开始砍树补苗 ×${count}` };
+    const label = target ? `${target} ` : '';
+    return {
+      ok: true,
+      message: `出发去森林砍 ${count} 棵${label}树啦（高树自动搭柱/2×2螺旋），砍完回访树桩捡树苗补种！`,
+    };
   }
 
   async farmCrops(maxCrops = 16) {

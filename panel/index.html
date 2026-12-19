@@ -416,7 +416,7 @@
             <button class="chip-btn" onclick="botAction({action:'follow'})"><svg class="ic xs"><use href="#i-walk"/></svg>跟我来</button>
             <button class="chip-btn" id="btn-guard" onclick="botAction({action:'guard'})"><svg class="ic xs"><use href="#i-shield"/></svg>护卫开关</button>
             <button class="chip-btn" onclick="botAction({action:'mine',target:'iron_ore',count:4})"><svg class="ic xs"><use href="#i-pickaxe"/></svg>挖铁矿</button>
-            <button class="chip-btn" onclick="botAction({action:'chop',count:4})"><svg class="ic xs"><use href="#i-tree"/></svg>砍树补苗</button>
+            <button class="chip-btn" onclick="botAction({action:'lumber',count:4,seek_forest:true})" title="自动寻林批量砍树（含高树/2×2巨树攀爬）→ 回访捡树苗补种"><svg class="ic xs"><use href="#i-tree"/></svg>砍树补苗</button>
             <button class="chip-btn" onclick="botAction({action:'torch'})"><svg class="ic xs"><use href="#i-flame"/></svg>插火把</button>
             <button class="chip-btn" onclick="botAction({action:'fish',count:2})"><svg class="ic xs"><use href="#i-fish"/></svg>去钓鱼</button>
             <button class="chip-btn" onclick="botAction({action:'chest'})"><svg class="ic xs"><use href="#i-chest"/></svg>存箱子</button>
@@ -468,6 +468,7 @@
               </div>
               <div class="workflow-chips">
                 <button class="wf-chip" onclick="runWorkflow('iron_tools','筹备铁工具')">筹备铁工具</button>
+                <button class="wf-chip" onclick="runWorkflow('forest_lumber','森林砍树')">森林砍树</button>
                 <button class="wf-chip" onclick="runWorkflow('sort_chests','整理共享箱')">整理共享箱</button>
                 <button class="wf-chip" onclick="runWorkflow('rest_home','回基地休整')">回基地休整</button>
                 <span class="pill soft" id="vision-hint-pill">智能省流</span>

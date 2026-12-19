@@ -44,6 +44,14 @@ MACRO_PLANS: dict[str, tuple[str, list[dict[str, Any]]]] = {
             {"action": "chest", "args": {}, "title": "把多余收成存进共享箱"},
         ],
     ),
+    "forest_lumber": (
+        "森林砍树补苗",
+        [
+            {"action": "equip_best", "args": {}, "title": "装备最优斧头与护甲"},
+            {"action": "lumber", "args": {"count": 4, "seek_forest": True}, "title": "寻林连砍 4 棵树并回访捡苗补种"},
+            {"action": "chest", "args": {}, "title": "把多余原木存回共享箱"},
+        ],
+    ),
 }
 
 
@@ -52,6 +60,8 @@ MACRO_ALIASES: dict[str, str] = {
     "sort_chests": "tidy_base",
     "rest_home": "night_prep",
     "farm": "farm_wheat_cycle",
+    "lumber_forest": "forest_lumber",
+    "chop_forest": "forest_lumber",
 }
 
 

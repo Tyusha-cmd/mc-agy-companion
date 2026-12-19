@@ -31,7 +31,7 @@
   - `{"action": "tp"}`（传送到他身边）
   - `{"action": "stop"}`（原地停下）
   - `{"action": "mine", "target": "iron_ore", "count": 4}`（挖矿/采集：`coal_ore`/`iron_ore`/`gold_ore`/`diamond_ore`/`copper_ore`/`stone`）
-  - `{"action": "chop", "count": 4}`（砍树并自动补苗）
+  - `{"action": "chop", "count": 4}` / `{"action": "lumber", "count": 4, "target": "", "seek_forest": true}`（自动寻林批量砍树：普通树直砍，1×1 高树/大橡树搭柱上树顶 26 邻域清枝再拆柱，2×2 巨树内部螺旋阶梯上顶层清；砍完一轮后按先进先出回访树桩捡落地的树苗并自动 1×1/2×2 补种，自动跳过玩家木屋）
   - `{"action": "torch"}`（插火把）
   - `{"action": "guard", "enabled": true}`（开启/关闭护卫打怪）
   - `{"action": "fish", "count": 2}`（去水边钓鱼）
