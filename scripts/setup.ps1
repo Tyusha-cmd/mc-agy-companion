@@ -43,7 +43,17 @@ if (-not (Test-Path "$SvDir\model.int8.onnx")) {
 }
 
 # 3. Build local MC knowledge base, 2D/3D skins, icon & default config
-& $Py "$Root\scripts\make_icon.py"
+if (-not (Test-Path "$Root\assets\icon.png")) {
+    if (Test-Path "$Root\assets\avatar.png") {
+        try {
+            & $Py "$Root\scripts\make_icon.py" "$Root\assets\avatar.png"
+        } catch {
+            Write-Warning "Icon generation skipped: $_"
+        }
+    } else {
+        Write-Warning "No source avatar found for make_icon.py; skipping icon generation."
+    }
+}
 & $Py "$Root\scripts\build_3d_skins.py"
 if (-not (Test-Path "$Root\config.json")) {
     Copy-Item "$Root\config.example.json" "$Root\config.json"

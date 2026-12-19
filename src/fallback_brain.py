@@ -5,26 +5,43 @@ from __future__ import annotations
 import json
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from typing import Any
 
 from agy_brain import parse_companion_envelope
 
 
+def _is_valid_http_url(url: str) -> bool:
+    try:
+        parsed = urllib.parse.urlparse((url or "").strip())
+        return parsed.scheme in ("http", "https") and bool(parsed.hostname)
+    except Exception:
+        return False
+
+
 def _is_local_endpoint(url: str) -> bool:
-    low = (url or "").lower()
-    return "127.0.0.1" in low or "localhost" in low or "0.0.0.0" in low
+    try:
+        parsed = urllib.parse.urlparse((url or "").strip())
+        if parsed.scheme not in ("http", "https"):
+            return False
+        host = (parsed.hostname or "").lower()
+        return host in ("127.0.0.1", "localhost", "::1")
+    except Exception:
+        return False
 
 
 def _chat_endpoint(base_url: str) -> str:
     clean = (base_url or "").strip().rstrip("/")
+    if not _is_valid_http_url(clean):
+        raise ValueError(f"非法 API Base URL（仅允许 http/https）: {base_url}")
     if clean.endswith("/chat/completions"):
         return clean
     return f"{clean}/chat/completions"
 
 
 def parse_full_envelope(raw_text: str) -> tuple[str, dict[str, Any], dict[str, Any], str]:
-    """Parse {reply, control, bot_action, emote} JSON from model output with fallback."""
+    """Parse {reply, control, bot_action, emote} JSON from model output with prose fallback."""
     txt = (raw_text or "").strip()
     if not txt:
         return "", {}, {}, ""
@@ -40,6 +57,12 @@ def parse_full_envelope(raw_text: str) -> tuple[str, dict[str, Any], dict[str, A
                 s = s[4:].strip()
             if s.startswith("{") and s.endswith("}"):
                 candidates.insert(0, s)
+    # Also scan outermost {...} embedded in prose
+    first_b = txt.find("{")
+    last_b = txt.rfind("}")
+    if 0 <= first_b < last_b:
+        candidates.append(txt[first_b : last_b + 1])
+
     for c in candidates:
         try:
             obj = json.loads(c)
@@ -55,8 +78,6 @@ def parse_full_envelope(raw_text: str) -> tuple[str, dict[str, Any], dict[str, A
 
 
 class FallbackBrain:
-    """Iterates enabled fallback providers when primary `agy` CLI fails."""
-
     @staticmethod
     def _post_chat(
         base_url: str,
@@ -76,7 +97,7 @@ class FallbackBrain:
         }
         headers = {
             "Content-Type": "application/json",
-            "User-Agent": "mc-agy-companion/2.0",
+            "User-Agent": "mc-agy-companion/4.0",
         }
         if api_key:
             headers["Authorization"] = f"Bearer {api_key}"
@@ -105,7 +126,6 @@ class FallbackBrain:
         order: list[str] | None = None,
         timeout_sec: float = 25.0,
     ) -> tuple[str, dict[str, Any], dict[str, Any], str, dict[str, Any]]:
-        """Return (reply, control, bot_action, emote, meta)."""
         seq = order or list(providers_cfg.keys())
         last_err = "no enabled fallback provider"
         for key in seq:
@@ -115,7 +135,7 @@ class FallbackBrain:
             base_url = str(p.get("base_url") or "").strip()
             model = str(p.get("model") or "").strip()
             api_key = str(p.get("api_key") or "").strip()
-            if not base_url or not model:
+            if not base_url or not model or not _is_valid_http_url(base_url):
                 continue
             if not api_key and not _is_local_endpoint(base_url):
                 continue
@@ -157,12 +177,13 @@ class FallbackBrain:
 
     @classmethod
     def speed_test(cls, provider_cfg: dict[str, Any], timeout_sec: float = 12.0) -> dict[str, Any]:
-        """Measure round-trip latency against an OpenAI-compatible provider."""
         base_url = str(provider_cfg.get("base_url") or "").strip()
         model = str(provider_cfg.get("model") or "").strip()
         api_key = str(provider_cfg.get("api_key") or "").strip()
         if not base_url or not model:
             return {"ok": False, "latency_ms": None, "model": model, "error": "请填写 Base URL 和模型名"}
+        if not _is_valid_http_url(base_url):
+            return {"ok": False, "latency_ms": None, "model": model, "error": "仅支持 http:// 或 https:// 地址"}
         if not api_key and not _is_local_endpoint(base_url):
             return {"ok": False, "latency_ms": None, "model": model, "error": "请先填写 API Key"}
 
@@ -174,7 +195,7 @@ class FallbackBrain:
                 api_key=api_key,
                 messages=[{"role": "user", "content": "回复OK"}],
                 timeout_sec=timeout_sec,
-                max_tokens=8,
+                max_tokens=32,
                 temperature=0.0,
             )
             ms = int(round((time.perf_counter() - t0) * 1000))

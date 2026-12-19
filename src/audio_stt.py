@@ -61,6 +61,7 @@ class VoiceListener:
         self._stop_event = threading.Event()
         self._listening = False
         self._load_lock = threading.Lock()
+        self._vad_lock = threading.Lock()
         self._last_barge_in = 0.0
 
     def ensure_loaded(self) -> None:
@@ -105,11 +106,13 @@ class VoiceListener:
 
     def set_listening(self, enabled: bool) -> None:
         self._listening = enabled
-        if not enabled and self._vad is not None:
-            try:
-                self._vad.reset()
-            except Exception:
-                pass
+        if not enabled:
+            with self._vad_lock:
+                if self._vad is not None:
+                    try:
+                        self._vad.reset()
+                    except Exception:
+                        pass
             while not self._audio_q.empty():
                 try:
                     self._audio_q.get_nowait()
@@ -199,11 +202,18 @@ class VoiceListener:
                             self._last_barge_in = now
                             self.on_barge_in()
 
-                    self._vad.accept_waveform(block)
-                    while not self._vad.empty():
-                        seg = self._vad.front
-                        samples = np.asarray(seg.samples, dtype=np.float32)
-                        self._vad.pop()
+                    segments: list[np.ndarray] = []
+                    with self._vad_lock:
+                        if not self._listening:
+                            continue
+                        self._vad.accept_waveform(block)
+                        while not self._vad.empty():
+                            seg = self._vad.front
+                            samples = np.asarray(seg.samples, dtype=np.float32).copy()
+                            self._vad.pop()
+                            segments.append(samples)
+
+                    for samples in segments:
                         if samples.size < int(SAMPLE_RATE * 0.25):
                             continue
                         text, emotion, _ms = self.transcribe_samples(samples)

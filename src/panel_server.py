@@ -1,4 +1,4 @@
-"""Zero-CDN local HTTP server + Edge `--app=` desktop window launcher for the Control Panel."""
+"""Zero-CDN local HTTP server + Edge `--app=` desktop window launcher for the Control Panel (v4.0)."""
 
 from __future__ import annotations
 
@@ -17,10 +17,36 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 PANEL_DIR = ROOT_DIR / "panel"
 ASSETS_DIR = ROOT_DIR / "assets"
 KB_ITEMS_PATH = ROOT_DIR / "kb" / "items_zh.json"
+MAX_BODY_BYTES = 16 * 1024 * 1024
+LOCAL_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+
+
+def _is_allowed_host(host_header: str) -> bool:
+    if not host_header:
+        return True
+    h = host_header.strip().lower()
+    if h.startswith("["):
+        end = h.find("]")
+        hostname = h[1:end] if end > 0 else h
+    else:
+        hostname = h.split(":", 1)[0]
+    return hostname in LOCAL_HOSTS
+
+
+def _is_allowed_origin(origin_header: str) -> bool:
+    """Allow empty Origin (local scripts/curl) or localhost/127.0.0.1 origins; block foreign CSRF origins."""
+    if not origin_header or origin_header.strip().lower() == "null":
+        return not origin_header  # Reject explicit `Origin: null` cross-origin sandbox requests
+    try:
+        parsed = urlparse(origin_header.strip())
+        if parsed.scheme not in ("http", "https"):
+            return False
+        return (parsed.hostname or "").lower() in LOCAL_HOSTS
+    except Exception:
+        return False
 
 
 def find_app_browser() -> str | None:
-    """Locate Edge or Chrome for frameless `--app=` desktop window mode."""
     candidates = [
         os.path.join(os.environ.get("ProgramFiles(x86)", ""), "Microsoft", "Edge", "Application", "msedge.exe"),
         os.path.join(os.environ.get("ProgramFiles", ""), "Microsoft", "Edge", "Application", "msedge.exe"),
@@ -47,7 +73,7 @@ def launch_panel_window(port: int, logger: Callable[[str], None] | None = None) 
                     browser,
                     f"--app={url}",
                     f"--user-data-dir={profile_dir}",
-                    "--window-size=1320,860",
+                    "--window-size=1360,920",
                     "--no-first-run",
                     "--no-default-browser-check",
                 ],
@@ -66,7 +92,6 @@ def launch_panel_window(port: int, logger: Callable[[str], None] | None = None) 
 
 
 def _safe_asset_path(name: str) -> tuple[Path | None, str, str]:
-    """Allow-listed static assets for avatar, skins, CPM previews & .cpmproject downloads."""
     table = {
         "avatar.png": (ASSETS_DIR / "avatar.png", "image/png", ""),
         "icon.png": (ASSETS_DIR / "icon.png", "image/png", ""),
@@ -90,17 +115,24 @@ def load_item_zh_map() -> dict[str, str]:
     try:
         raw = json.loads(KB_ITEMS_PATH.read_text(encoding="utf-8", errors="replace"))
         if isinstance(raw, dict):
-            # Support both {"minecraft:iron_ingot": "铁锭"} and list forms
             out: dict[str, str] = {}
             for k, v in raw.items():
                 key = str(k).lower()
-                for prefix in ("item.minecraft.", "block.minecraft.", "minecraft."):
+                for prefix in (
+                    "item.minecraft.",
+                    "block.minecraft.",
+                    "entity.minecraft.",
+                    "biome.minecraft.",
+                    "enchantment.minecraft.",
+                    "effect.minecraft.",
+                    "minecraft.",
+                ):
                     if key.startswith(prefix):
                         key = key[len(prefix):]
                         break
-                if isinstance(v, str):
+                if isinstance(v, str) and key not in out:
                     out[key] = v
-                elif isinstance(v, dict) and v.get("zh"):
+                elif isinstance(v, dict) and v.get("zh") and key not in out:
                     out[key] = str(v["zh"])
             return out
         if isinstance(raw, list):
@@ -131,7 +163,7 @@ class PanelServer:
 
         class Handler(BaseHTTPRequestHandler):
             def log_message(self, format: str, *args: Any) -> None:
-                return  # Silence per-request console spam
+                return
 
             def _send_bytes(self, status: int, data: bytes, content_type: str, download_name: str = "") -> None:
                 self.send_response(status)
@@ -147,66 +179,101 @@ class PanelServer:
                 raw = json.dumps(obj, ensure_ascii=False).encode("utf-8")
                 self._send_bytes(status, raw, "application/json; charset=utf-8")
 
-            def _read_json(self) -> dict[str, Any]:
-                length = int(self.headers.get("Content-Length") or 0)
-                if length <= 0 or length > 16 * 1024 * 1024:
-                    return {}
+            def _read_json(self) -> tuple[bool, int, dict[str, Any] | str]:
+                raw_len = self.headers.get("Content-Length")
+                if raw_len is None or str(raw_len).strip() == "":
+                    length = 0
+                else:
+                    try:
+                        length = int(raw_len)
+                    except ValueError:
+                        return False, 400, "非法 Content-Length 请求头"
+                if length < 0:
+                    return False, 400, "Content-Length 不能为负数"
+                if length > MAX_BODY_BYTES:
+                    return False, 413, "请求体过大（超过 16MB 限制）"
+                if length == 0:
+                    return True, 200, {}
+                raw_body = self.rfile.read(length)
                 try:
-                    return json.loads(self.rfile.read(length).decode("utf-8", errors="replace"))
+                    parsed = json.loads(raw_body.decode("utf-8"))
                 except Exception:
-                    return {}
+                    return False, 400, "非法 JSON 请求体"
+                if not isinstance(parsed, dict):
+                    return False, 400, "请求 JSON 必须为对象"
+                return True, 200, parsed
 
             def do_GET(self) -> None:
-                parsed = urlparse(self.path)
-                p = parsed.path
+                try:
+                    if not _is_allowed_host(self.headers.get("Host", "")):
+                        return self._send_json(403, {"ok": False, "error": "forbidden host"})
+                    parsed = urlparse(self.path)
+                    p = parsed.path
 
-                if p == "/" or p == "/index.html":
-                    f = PANEL_DIR / "index.html"
-                    if f.is_file():
-                        return self._send_bytes(200, f.read_bytes(), "text/html; charset=utf-8")
-                    return self._send_json(404, {"error": "panel/index.html missing"})
+                    if p == "/" or p == "/index.html":
+                        f = PANEL_DIR / "index.html"
+                        if f.is_file():
+                            return self._send_bytes(200, f.read_bytes(), "text/html; charset=utf-8")
+                        return self._send_json(404, {"error": "panel/index.html missing"})
 
-                if p in ("/styles.css", "/app.js"):
-                    f = PANEL_DIR / p.lstrip("/")
-                    if f.is_file():
-                        ct = "text/css; charset=utf-8" if p.endswith(".css") else "application/javascript; charset=utf-8"
-                        return self._send_bytes(200, f.read_bytes(), ct)
-                    return self._send_json(404, {"error": "missing"})
+                    if p in ("/styles.css", "/app.js"):
+                        f = PANEL_DIR / p.lstrip("/")
+                        if f.is_file():
+                            ct = "text/css; charset=utf-8" if p.endswith(".css") else "application/javascript; charset=utf-8"
+                            return self._send_bytes(200, f.read_bytes(), ct)
+                        return self._send_json(404, {"error": "missing"})
 
-                if p.startswith("/api/assets/"):
-                    name = p[len("/api/assets/"):]
-                    fp, ct, dl = _safe_asset_path(name)
-                    if fp is None:
-                        return self._send_json(404, {"error": "asset not found"})
-                    return self._send_bytes(200, fp.read_bytes(), ct or mimetypes.guess_type(str(fp))[0] or "application/octet-stream", dl)
+                    if p.startswith("/api/assets/"):
+                        name = p[len("/api/assets/"):]
+                        fp, ct, dl = _safe_asset_path(name)
+                        if fp is None:
+                            return self._send_json(404, {"error": "asset not found"})
+                        return self._send_bytes(200, fp.read_bytes(), ct or mimetypes.guess_type(str(fp))[0] or "application/octet-stream", dl)
 
-                if p == "/api/items_zh":
-                    return self._send_json(200, parent._items_zh)
+                    if p == "/api/items_zh":
+                        return self._send_json(200, parent._items_zh)
 
-                if p == "/api/state":
-                    fn = parent.handlers.get("get_state")
-                    return self._send_json(200, fn() if fn else {})
+                    if p == "/api/state":
+                        fn = parent.handlers.get("get_state")
+                        return self._send_json(200, fn() if fn else {})
 
-                if p == "/api/logs":
-                    fn = parent.handlers.get("get_logs")
-                    qs = parse_qs(parsed.query)
-                    limit = int((qs.get("limit") or ["120"])[0])
-                    return self._send_json(200, {"lines": fn(limit) if fn else []})
+                    if p == "/api/logs":
+                        fn = parent.handlers.get("get_logs")
+                        qs = parse_qs(parsed.query)
+                        raw_limit = (qs.get("limit") or ["120"])[0]
+                        try:
+                            limit = int(raw_limit)
+                        except ValueError:
+                            return self._send_json(400, {"ok": False, "error": "limit 必须为整数"})
+                        return self._send_json(200, {"lines": fn(limit) if fn else []})
 
-                if p == "/api/schematics":
-                    fn = parent.handlers.get("list_schematics")
-                    return self._send_json(200, fn() if fn else {"files": [], "presets": []})
+                    if p == "/api/schematics":
+                        fn = parent.handlers.get("list_schematics")
+                        return self._send_json(200, fn() if fn else {"files": [], "presets": []})
 
-                return self._send_json(404, {"error": "not found"})
+                    return self._send_json(404, {"error": "not found"})
+                except Exception as e:
+                    return self._send_json(500, {"ok": False, "error": str(e)[:220]})
 
             def do_POST(self) -> None:
+                if not _is_allowed_host(self.headers.get("Host", "")):
+                    return self._send_json(403, {"ok": False, "error": "forbidden host"})
+                if not _is_allowed_origin(self.headers.get("Origin", "")):
+                    return self._send_json(403, {"ok": False, "error": "cross-origin request blocked"})
+
                 parsed = urlparse(self.path)
                 p = parsed.path
-                body = self._read_json()
+
+                ok, err_code, payload = self._read_json()
+                if not ok:
+                    return self._send_json(err_code, {"ok": False, "error": payload})
+                assert isinstance(payload, dict)
 
                 route_map = {
                     "/api/config": "update_config",
                     "/api/command": "command",
+                    "/api/memory": "memory",
+                    "/api/waypoints": "waypoints",
                     "/api/bot/connect": "bot_connect",
                     "/api/bot/disconnect": "bot_disconnect",
                     "/api/bot/action": "bot_action",
@@ -216,6 +283,7 @@ class PanelServer:
                     "/api/fallback/test": "fallback_test",
                     "/api/schematics/inspect": "schematic_inspect",
                     "/api/schematics/layer": "schematic_layer",
+                    "/api/schematics/material_diff": "schematic_material_diff",
                     "/api/schematics/upload": "schematic_upload",
                     "/api/schematics/generate": "schematic_generate",
                     "/api/build/start": "build_start",
@@ -228,13 +296,14 @@ class PanelServer:
                 if not key or key not in parent.handlers:
                     return self._send_json(404, {"ok": False, "error": f"unknown endpoint: {p}"})
                 try:
-                    out = parent.handlers[key](body)
+                    out = parent.handlers[key](payload)
                     code = 200 if (not isinstance(out, dict) or out.get("ok", True)) else 400
                     return self._send_json(code, out if isinstance(out, dict) else {"ok": True, "result": out})
+                except ValueError as e:
+                    return self._send_json(400, {"ok": False, "error": str(e)[:220]})
                 except Exception as e:
                     return self._send_json(500, {"ok": False, "error": str(e)[:220]})
 
-        # Try configured port, fall back gracefully to ephemeral if busy
         try:
             self._server = ThreadingHTTPServer(("127.0.0.1", self.port), Handler)
         except OSError:

@@ -1,18 +1,254 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="mint">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>晓伊 · MC 26.2 陪玩控制台</title>
+  <title>星雾薄荷 · 晓伊 Atelier Companion HUD</title>
   <link rel="icon" href="/api/assets/icon.png" />
   <link rel="stylesheet" href="/styles.css" />
+  <script>
+    (function () {
+      try {
+        var q = new URLSearchParams(location.search).get('theme');
+        var saved = localStorage.getItem('mc_agy_theme');
+        var t = (q === 'mint' || q === 'sakura' || q === 'nebula') ? q : ((saved === 'mint' || saved === 'sakura' || saved === 'nebula') ? saved : 'mint');
+        document.documentElement.setAttribute('data-theme', t);
+      } catch (e) {}
+    })();
+  </script>
 </head>
 <body>
-  <div class="aurora-bg" aria-hidden="true">
-    <div class="orb orb-mint"></div>
-    <div class="orb orb-cyan"></div>
-    <div class="orb orb-lavender"></div>
+  <!-- Ambient aurora mesh + subtle Minecraft pixel-dot craft grid -->
+  <div class="atelier-bg" aria-hidden="true">
+    <div class="aurora-orb orb-1"></div>
+    <div class="aurora-orb orb-2"></div>
+    <div class="aurora-orb orb-3"></div>
+    <div class="pixel-grid"></div>
+    <div class="vignette"></div>
   </div>
+
+  <!-- Reusable SVG icon defs (100% Zero-CDN inline vector set) -->
+  <svg class="svg-sprite" aria-hidden="true">
+    <defs>
+      <symbol id="i-sparkles" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M12 3l1.6 4.4L18 9l-4.4 1.6L12 15l-1.6-4.4L6 9l4.4-1.6L12 3z"/>
+        <path d="M19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8L19 16z"/>
+      </symbol>
+      <symbol id="i-link" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M10 13a5 5 0 0 0 7.07 0l2.83-2.83a5 5 0 0 0-7.07-7.07L11 4.93"/>
+        <path d="M14 11a5 5 0 0 0-7.07 0L4.1 13.83a5 5 0 0 0 7.07 7.07L13 19.07"/>
+      </symbol>
+      <symbol id="i-unlink" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M18.84 12.25l1.72-1.71a5 5 0 0 0-7.07-7.07l-1.72 1.71"/>
+        <path d="M5.17 11.75l-1.71 1.71a5 5 0 0 0 7.07 7.07l1.71-1.71"/>
+        <line x1="8" y1="2" x2="8" y2="5"/><line x1="2" y1="8" x2="5" y2="8"/>
+        <line x1="16" y1="19" x2="16" y2="22"/><line x1="19" y1="16" x2="22" y2="16"/>
+      </symbol>
+      <symbol id="i-mic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="9" y="2" width="6" height="12" rx="3"/>
+        <path d="M5 10v2a7 7 0 0 0 14 0v-2"/>
+        <line x1="12" y1="19" x2="12" y2="22"/>
+      </symbol>
+      <symbol id="i-mic-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+        <line x1="2" y1="2" x2="22" y2="22"/>
+        <path d="M9 9v3a3 3 0 0 0 5.12 2.12M15 9.34V5a3 3 0 0 0-5.94-.6"/>
+        <path d="M17 16.95A7 7 0 0 1 5 12v-2m14 0v2a7 7 0 0 1-.11 1.23"/>
+        <line x1="12" y1="19" x2="12" y2="22"/>
+      </symbol>
+      <symbol id="i-eye" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/>
+        <circle cx="12" cy="12" r="3"/>
+      </symbol>
+      <symbol id="i-eye-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M17.94 17.94A10.94 10.94 0 0 1 12 19c-6.5 0-10-7-10-7a21.8 21.8 0 0 1 5.06-5.94"/>
+        <path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c6.5 0 10 7 10 7a21.8 21.8 0 0 1-2.16 3.19"/>
+        <line x1="2" y1="2" x2="22" y2="22"/>
+      </symbol>
+      <symbol id="i-refresh" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M3 12a9 9 0 0 1 15.3-6.4L21 8"/>
+        <path d="M21 3v5h-5"/>
+        <path d="M21 12a9 9 0 0 1-15.3 6.4L3 16"/>
+        <path d="M3 21v-5h5"/>
+      </symbol>
+      <symbol id="i-leaf" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M11 20A7 7 0 0 1 4 13C4 6 12 3 20 3c0 8-3 16-9 17z"/>
+        <path d="M4 20c3-4 7-7 12-9"/>
+      </symbol>
+      <symbol id="i-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <circle cx="12" cy="12" r="4"/>
+        <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/>
+      </symbol>
+      <symbol id="i-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/>
+      </symbol>
+      <symbol id="i-heart" viewBox="0 0 24 24" fill="currentColor">
+        <path d="M12 21s-7-4.5-9.2-8.7C1 8.8 3.2 5 7 5c2.2 0 3.9 1.2 5 2.9C13.1 6.2 14.8 5 17 5c3.8 0 6 3.8 4.2 7.3C19 16.5 12 21 12 21z"/>
+      </symbol>
+      <symbol id="i-food" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M15.4 15.6c-2.6 2.6-6.9 2.6-9.5 0a6.7 6.7 0 0 1 0-9.5C8.5 3.5 14 2.5 16.6 5c2.5 2.6 1.5 8.1-1.2 10.6z"/>
+        <path d="M14.5 14.5l4.5 4.5"/>
+        <circle cx="19.5" cy="19.5" r="1.5"/>
+      </symbol>
+      <symbol id="i-compass" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <circle cx="12" cy="12" r="9"/>
+        <polygon points="16.2 7.8 14.1 14.1 7.8 16.2 9.9 9.9 16.2 7.8"/>
+      </symbol>
+      <symbol id="i-cube" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/>
+        <polyline points="3.3 7 12 12 20.7 7"/><line x1="12" y1="22" x2="12" y2="12"/>
+      </symbol>
+      <symbol id="i-brain" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M9.5 4a3 3 0 0 0-3 3 3 3 0 0 0-2.5 3 3 3 0 0 0 1 5.5A3 3 0 0 0 9 20h3V4z"/>
+        <path d="M14.5 4a3 3 0 0 1 3 3 3 3 0 0 1 2.5 3 3 3 0 0 1-1 5.5A3 3 0 0 1 15 20h-3V4z"/>
+      </symbol>
+      <symbol id="i-plug" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/>
+        <path d="M18 8H6a1 1 0 0 0-1 1v3a7 7 0 0 0 14 0V9a1 1 0 0 0-1-1z"/>
+      </symbol>
+      <symbol id="i-activity" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/>
+      </symbol>
+      <symbol id="i-pin" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M21 10c0 7-9 13-9 13S3 17 3 10a9 9 0 1 1 18 0z"/>
+        <circle cx="12" cy="10" r="3"/>
+      </symbol>
+      <symbol id="i-home" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M3 10.5L12 3l9 7.5"/><path d="M5 9.5V20h14V9.5"/><path d="M9 20v-6h6v6"/>
+      </symbol>
+      <symbol id="i-note" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+        <polyline points="14 2 14 8 20 8"/>
+        <line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/>
+      </symbol>
+      <symbol id="i-chest" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="3" y="6" width="18" height="14" rx="2"/>
+        <line x1="3" y1="11" x2="21" y2="11"/>
+        <rect x="10" y="9" width="4" height="4" rx="0.8"/>
+      </symbol>
+      <symbol id="i-bag" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M6 8h12l1 12H5L6 8z"/><path d="M9 8V6a3 3 0 0 1 6 0v2"/>
+      </symbol>
+      <symbol id="i-hammer" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M14 4l6 6-2 2-6-6 2-2z"/><path d="M11 7L3 15l4 4 8-8"/><path d="M2 22l5-5"/>
+      </symbol>
+      <symbol id="i-pickaxe" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M14 4c3 1 5.5 3.5 6.5 6.5"/>
+        <path d="M19 5L5 19"/>
+        <path d="M9 3.5c2.5-.5 5.5.5 7.5 2.5"/>
+      </symbol>
+      <symbol id="i-shield" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M12 3l8 3.5v5.5c0 4.8-3.4 8.5-8 10-4.6-1.5-8-5.2-8-10V6.5L12 3z"/>
+      </symbol>
+      <symbol id="i-bolt" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>
+      </symbol>
+      <symbol id="i-flame" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M12 2c1 4-2 6 0 9 1-1.5 2.5-2.5 3-4 2 2.5 3 5 3 7.5a6 6 0 1 1-12 0C6 10.5 9 6 12 2z"/>
+      </symbol>
+      <symbol id="i-tree" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M12 3l-5 7h3l-4 6h12l-4-6h3l-5-7z"/><line x1="12" y1="16" x2="12" y2="21"/>
+      </symbol>
+      <symbol id="i-fish" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M6.5 12c2.5-4.5 9-5.5 13-1-4 4.5-10.5 3.5-13-1z"/>
+        <path d="M6.5 12L3 9v6l3.5-3z"/><circle cx="15.5" cy="11.5" r=".7" fill="currentColor"/>
+      </symbol>
+      <symbol id="i-stop" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="6" y="6" width="12" height="12" rx="2"/>
+      </symbol>
+      <symbol id="i-walk" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <circle cx="13" cy="4.5" r="2"/>
+        <path d="M10 21l2-7 3 2 1 5"/><path d="M7.5 12l3.5-3 3 2 3.5-1"/>
+      </symbol>
+      <symbol id="i-upload" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+        <polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/>
+      </symbol>
+      <symbol id="i-send" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+        <line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/>
+      </symbol>
+      <symbol id="i-trash" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <polyline points="3 6 5 6 21 6"/>
+        <path d="M19 6l-1 14H6L5 6m5 0V4h4v2"/>
+      </symbol>
+      <symbol id="i-plus" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+        <line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/>
+      </symbol>
+      <symbol id="i-volume" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/>
+        <path d="M15.5 8.5a5 5 0 0 1 0 7M18.8 5.2a9 9 0 0 1 0 13.6"/>
+      </symbol>
+      <symbol id="i-music" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M9 18V5l12-2v13"/>
+        <circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>
+      </symbol>
+      <symbol id="i-helmet" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M4 13a8 8 0 0 1 16 0v4h-3l-2-3h-6l-2 3H4v-4z"/>
+      </symbol>
+      <symbol id="i-chestplate" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M8 4l-4 3 2 4 2-1v10h8V10l2 1 2-4-4-3c-1 2-2.5 3-4 3s-3-1-4-3z"/>
+      </symbol>
+      <symbol id="i-legs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M6 4h12v16h-4.5v-8h-3v8H6V4z"/>
+      </symbol>
+      <symbol id="i-boots" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M4 8h5v7l3 2v3H4V8zM15 8h5v12h-8v-3l3-2V8z"/>
+      </symbol>
+      <symbol id="i-sword" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <polyline points="14.5 17.5 3 6 3 3 6 3 17.5 14.5"/>
+        <line x1="13" y1="19" x2="19" y2="13"/><line x1="16" y1="16" x2="20" y2="20"/>
+      </symbol>
+      <symbol id="i-spin" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M21 12a9 9 0 1 1-3-6.7"/><polyline points="21 3 21 9 15 9"/>
+      </symbol>
+      <symbol id="i-play" viewBox="0 0 24 24" fill="currentColor">
+        <polygon points="6 4 20 12 6 20 6 4"/>
+      </symbol>
+      <symbol id="i-pause" viewBox="0 0 24 24" fill="currentColor">
+        <rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/>
+      </symbol>
+      <symbol id="i-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+        <polyline points="20 6 9 17 4 12"/>
+      </symbol>
+      <symbol id="i-warn" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M12 3l10 18H2L12 3z"/><line x1="12" y1="10" x2="12" y2="14"/><circle cx="12" cy="17.5" r=".6" fill="currentColor"/>
+      </symbol>
+      <symbol id="i-cpu" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="6" y="6" width="12" height="12" rx="2"/><rect x="9" y="9" width="6" height="6"/>
+        <path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/>
+      </symbol>
+      <symbol id="i-folder" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M3 6a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6z"/>
+      </symbol>
+      <symbol id="i-server" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="3" y="4" width="18" height="6" rx="1.5"/><rect x="3" y="14" width="18" height="6" rx="1.5"/>
+        <circle cx="7" cy="7" r=".9" fill="currentColor"/><circle cx="7" cy="17" r=".9" fill="currentColor"/>
+      </symbol>
+      <symbol id="i-download" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+        <polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>
+      </symbol>
+      <symbol id="i-smile" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <circle cx="12" cy="12" r="9"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/>
+        <circle cx="9" cy="10" r=".8" fill="currentColor"/><circle cx="15" cy="10" r=".8" fill="currentColor"/>
+      </symbol>
+      <symbol id="i-star" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <polygon points="12 2 15 9 22 9.5 16.5 14 18 21 12 17.5 6 21 7.5 14 2 9.5 9 9 12 2"/>
+      </symbol>
+      <symbol id="i-grid" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/>
+        <rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>
+      </symbol>
+      <symbol id="i-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <polyline points="6 9 12 15 18 9"/>
+      </symbol>
+      <symbol id="i-cross" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round">
+        <line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/>
+      </symbol>
+      <symbol id="i-terminal" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/>
+      </symbol>
+    </defs>
+  </svg>
 
   <div class="app-shell">
     <!-- Top Header -->
@@ -22,10 +258,13 @@
           <img src="/api/assets/avatar.png" alt="晓伊头像" />
           <span class="live-dot" id="top-live-dot"></span>
         </div>
-        <div>
-          <div class="brand-title">晓伊 · MC 26.2 陪玩控制台</div>
+        <div class="brand-meta">
+          <div class="brand-row">
+            <h1 class="brand-title">晓伊 · Atelier HUD</h1>
+            <span class="ver-badge">v4.0 · MC 26.2</span>
+          </div>
           <div class="status-pills">
-            <span class="pill" id="pill-brain">AGY 主脑</span>
+            <span class="pill info" id="pill-brain">AGY 主脑</span>
             <span class="pill" id="pill-mic">已静音</span>
             <span class="pill" id="pill-vision">智能看屏</span>
             <span class="pill" id="pill-bot">未进游戏</span>
@@ -35,144 +274,333 @@
       </div>
 
       <div class="topbar-actions">
-        <button class="btn primary" id="btn-bot-connect" onclick="toggleBotConnect()">一键连接实体伙伴</button>
-        <button class="btn" id="btn-mic" onclick="sendCmd('toggle_mic')">开麦 (Alt+V)</button>
-        <button class="btn" onclick="sendCmd('look_now')">看一眼屏幕 (Alt+C)</button>
-        <button class="btn ghost" onclick="sendCmd('reset_session')">重置记忆</button>
+        <div class="theme-switcher" role="group" aria-label="切换主题">
+          <button class="theme-btn" data-theme-set="mint" onclick="setTheme('mint')" title="星雾薄荷">
+            <svg class="ic"><use href="#i-leaf"/></svg><span>薄荷</span>
+          </button>
+          <button class="theme-btn" data-theme-set="sakura" onclick="setTheme('sakura')" title="樱花晨曦">
+            <svg class="ic"><use href="#i-sun"/></svg><span>樱花</span>
+          </button>
+          <button class="theme-btn" data-theme-set="nebula" onclick="setTheme('nebula')" title="星穹夜紫">
+            <svg class="ic"><use href="#i-moon"/></svg><span>星穹</span>
+          </button>
+        </div>
+        <button class="btn primary" id="btn-bot-connect" onclick="toggleBotConnect()">
+          <svg class="ic" id="ic-bot-connect"><use href="#i-link"/></svg><span id="lbl-bot-connect">连接伙伴</span>
+        </button>
+        <button class="btn" id="btn-mic" onclick="sendCmd('toggle_mic')">
+          <svg class="ic" id="ic-mic"><use href="#i-mic"/></svg><span id="lbl-mic">开麦 Alt+V</span>
+        </button>
+        <button class="btn" onclick="sendCmd('look_now')" title="看一眼屏幕 (Alt+C)">
+          <svg class="ic"><use href="#i-eye"/></svg><span>看屏</span>
+        </button>
+        <button class="btn ghost" onclick="sendCmd('reset_session')" title="重置对话记忆" aria-label="重置对话记忆">
+          <svg class="ic"><use href="#i-refresh"/></svg><span>重置</span>
+        </button>
       </div>
     </header>
 
-    <!-- Main 2-Column Layout -->
+    <!-- Main 2-Column Atelier Layout -->
     <main class="workspace">
-      <!-- Left Sidebar: 3D Character Stage + Quick Actions -->
+      <!-- Left Sidebar: Living 3D Stage + Vitals + Mode + Quick Actions + Emotes (calibrated to fit 1360x900/960 cleanly) -->
       <aside class="sidebar">
+        <!-- Living 3D Character Stage -->
         <section class="glass card stage-card">
-          <div class="card-head">
-            <div>
-              <div class="card-title">形象舞台 · Slim 3D</div>
-              <div class="card-sub" id="stage-variant-label">3D 薄荷少女（CPM）</div>
+          <div class="card-head tight">
+            <div class="title-with-ic">
+              <svg class="ic accent"><use href="#i-sparkles"/></svg>
+              <div>
+                <div class="card-title">形象舞台 · Slim 3D</div>
+                <div class="card-sub" id="stage-variant-label">3D 薄荷少女（CPM）</div>
+              </div>
             </div>
-            <button class="btn xs" id="btn-stage-mode" onclick="toggleStageMode()">影棚四视图</button>
+            <div class="stage-top-btns">
+              <button class="icon-chip active" id="btn-autospin" onclick="toggleAutoSpin()" title="自动缓慢旋转">
+                <svg class="ic sm"><use href="#i-spin"/></svg>
+              </button>
+              <button class="btn xs" id="btn-stage-mode" onclick="toggleStageMode()">影棚四视图</button>
+            </div>
           </div>
 
-          <div class="stage-viewport" id="stage-viewport">
-            <div class="stage-hint" id="stage-hint">拖动 360° 旋转</div>
+          <div class="stage-viewport" id="stage-viewport" data-mood="idle">
+            <span class="stage-hint" id="stage-hint">拖动 360°</span>
+            <span class="stage-mood-pill" id="stage-mood-pill">待机呼吸</span>
+
+            <!-- Floating ambient sparkles -->
+            <div class="stage-sparkles" aria-hidden="true">
+              <span class="sp s1"></span><span class="sp s2"></span><span class="sp s3"></span>
+              <span class="sp s4"></span><span class="sp s5"></span><span class="sp s6"></span>
+            </div>
+
+            <!-- Glowing holographic circular pedestal -->
+            <div class="stage-pedestal" aria-hidden="true">
+              <div class="ped-aura"></div>
+              <div class="ped-ring outer"></div>
+              <div class="ped-ring inner"></div>
+              <div class="ped-disc"></div>
+            </div>
+
             <div class="mc-stage" id="mc-stage">
               <div class="mc-rig" id="mc-rig"></div>
             </div>
             <img class="studio-img hidden" id="studio-img" src="/api/assets/xiaoyi_preview.png" alt="4视角影棚预览" />
           </div>
 
+          <!-- Pose Animation Bar -->
+          <div class="pose-row" role="group" aria-label="角色动作姿态">
+            <button class="pose-btn active" data-pose="idle" onclick="setStagePose('idle')">呼吸待机</button>
+            <button class="pose-btn" data-pose="walk" onclick="setStagePose('walk')">散步</button>
+            <button class="pose-btn" data-pose="wave" onclick="setStagePose('wave')">招手</button>
+            <button class="pose-btn" data-pose="cheer" onclick="setStagePose('cheer')">欢呼</button>
+            <button class="pose-btn" data-pose="mine" onclick="setStagePose('mine')">挖矿</button>
+          </div>
+
+          <!-- Skin Variant Switcher -->
           <div class="skin-switch-row">
             <button class="seg-btn active" data-skin="mint_3d" onclick="switchSkin('mint_3d')">薄荷 3D</button>
             <button class="seg-btn" data-skin="starry_3d" onclick="switchSkin('starry_3d')">星空裙 3D</button>
             <button class="seg-btn" data-skin="vanilla_2d" onclick="switchSkin('vanilla_2d')">原版 2D</button>
           </div>
 
-          <div class="cpm-links">
-            <a class="text-link" href="/api/assets/xiaoyi_mint_3d.cpmproject" download>下载薄荷 .cpmproject</a>
-            <a class="text-link" href="/api/assets/xiaoyi_starry_3d.cpmproject" download>下载星空 .cpmproject</a>
+          <div class="stage-foot">
+            <span class="mini-status" id="cpm-status-line">正在检测 CPM 26.2…</span>
+            <span class="cpm-links">
+              <a class="text-link" href="/api/assets/xiaoyi_mint_3d.cpmproject" download title="下载薄荷 .cpmproject">
+                <svg class="ic xs"><use href="#i-download"/></svg>薄荷
+              </a>
+              <a class="text-link" href="/api/assets/xiaoyi_starry_3d.cpmproject" download title="下载星空 .cpmproject">
+                <svg class="ic xs"><use href="#i-download"/></svg>星空
+              </a>
+            </span>
           </div>
-          <div class="mini-status" id="cpm-status-line">正在检测 CPM 26.2 模组…</div>
         </section>
 
-        <!-- Vitals & Location -->
+        <!-- Vitals, Telemetry & Companion Mode -->
         <section class="glass card vitals-card">
           <div class="vital-row">
-            <span class="vital-label">生命值</span>
-            <div class="bar"><div class="bar-fill hp" id="bar-hp" style="width:100%"></div></div>
-            <span class="vital-num" id="val-hp">--</span>
+            <span class="vital-label"><svg class="ic xs hp-ic"><use href="#i-heart"/></svg>生命</span>
+            <div class="bar"><div class="bar-fill hp" id="bar-hp" style="width:0%"></div></div>
+            <span class="vital-num mono" id="val-hp">--</span>
           </div>
           <div class="vital-row">
-            <span class="vital-label">饱食度</span>
-            <div class="bar"><div class="bar-fill food" id="bar-food" style="width:100%"></div></div>
-            <span class="vital-num" id="val-food">--</span>
+            <span class="vital-label"><svg class="ic xs food-ic"><use href="#i-food"/></svg>饱食</span>
+            <div class="bar"><div class="bar-fill food" id="bar-food" style="width:0%"></div></div>
+            <span class="vital-num mono" id="val-food">--</span>
           </div>
           <div class="meta-grid">
-            <div><span>当前坐标</span><strong id="meta-pos">未连接</strong></div>
-            <div><span>玩家距离</span><strong id="meta-dist">--</strong></div>
+            <div><span>当前坐标</span><strong class="mono" id="meta-pos">未连接</strong></div>
+            <div><span>玩家距离</span><strong class="mono" id="meta-dist">--</strong></div>
             <div><span>世界时间</span><strong id="meta-time">--</strong></div>
-            <div><span>当前模型</span><strong id="meta-model">Helium Med</strong></div>
+            <div><span>当前模型</span><strong class="mono" id="meta-model">Helium Med</strong></div>
+          </div>
+          <div class="sidebar-mode-row">
+            <span class="mode-lbl">陪伴模式</span>
+            <div class="mini-mode-pills" id="sidebar-mode-pills">
+              <button class="mm-pill active" data-mode="follow" onclick="setCompanionMode('follow')">陪玩</button>
+              <button class="mm-pill" data-mode="base_keeper" onclick="setCompanionMode('base_keeper')">管家</button>
+              <button class="mm-pill" data-mode="miner" onclick="setCompanionMode('miner')">矿工</button>
+              <button class="mm-pill" data-mode="builder" onclick="setCompanionMode('builder')">建筑</button>
+              <button class="mm-pill" data-mode="guard" onclick="setCompanionMode('guard')">护卫</button>
+            </div>
           </div>
         </section>
 
         <!-- Quick Bot Actions + Emotes -->
         <section class="glass card actions-card">
-          <div class="card-head compact">
+          <div class="card-head tight">
             <div class="card-title">快捷行动</div>
             <span class="badge-soft">零额外物品</span>
           </div>
           <div class="quick-grid">
-            <button class="chip-btn" onclick="botAction({action:'tp'})">传到身边</button>
-            <button class="chip-btn" onclick="botAction({action:'follow'})">跟我来</button>
-            <button class="chip-btn" id="btn-guard" onclick="botAction({action:'guard'})">护卫开关</button>
-            <button class="chip-btn" onclick="botAction({action:'mine',target:'iron_ore',count:4})">挖铁矿</button>
-            <button class="chip-btn" onclick="botAction({action:'chop',count:4})">砍树补苗</button>
-            <button class="chip-btn" onclick="botAction({action:'torch'})">插火把</button>
-            <button class="chip-btn" onclick="botAction({action:'fish',count:2})">去钓鱼</button>
-            <button class="chip-btn" onclick="botAction({action:'chest'})">存箱子</button>
-            <button class="chip-btn" onclick="botAction({action:'sleep'})">去睡觉</button>
-            <button class="chip-btn danger-soft" onclick="botAction({action:'stop'})">原地停下</button>
+            <button class="chip-btn" onclick="botAction({action:'tp'})"><svg class="ic xs"><use href="#i-pin"/></svg>传到身边</button>
+            <button class="chip-btn" onclick="botAction({action:'follow'})"><svg class="ic xs"><use href="#i-walk"/></svg>跟我来</button>
+            <button class="chip-btn" id="btn-guard" onclick="botAction({action:'guard'})"><svg class="ic xs"><use href="#i-shield"/></svg>护卫开关</button>
+            <button class="chip-btn" onclick="botAction({action:'mine',target:'iron_ore',count:4})"><svg class="ic xs"><use href="#i-pickaxe"/></svg>挖铁矿</button>
+            <button class="chip-btn" onclick="botAction({action:'chop',count:4})"><svg class="ic xs"><use href="#i-tree"/></svg>砍树补苗</button>
+            <button class="chip-btn" onclick="botAction({action:'torch'})"><svg class="ic xs"><use href="#i-flame"/></svg>插火把</button>
+            <button class="chip-btn" onclick="botAction({action:'fish',count:2})"><svg class="ic xs"><use href="#i-fish"/></svg>去钓鱼</button>
+            <button class="chip-btn" onclick="botAction({action:'chest'})"><svg class="ic xs"><use href="#i-chest"/></svg>存箱子</button>
+            <button class="chip-btn" onclick="botAction({action:'sleep'})"><svg class="ic xs"><use href="#i-moon"/></svg>去睡觉</button>
+            <button class="chip-btn danger-soft" onclick="botAction({action:'stop'})"><svg class="ic xs"><use href="#i-stop"/></svg>原地停下</button>
           </div>
           <div class="emote-row">
-            <button class="emote-btn" onclick="botAction({action:'emote',target:'happy'})" title="开心">开心</button>
-            <button class="emote-btn" onclick="botAction({action:'emote',target:'wave'})" title="招手">招手</button>
-            <button class="emote-btn" onclick="botAction({action:'emote',target:'shy'})" title="害羞">害羞</button>
-            <button class="emote-btn" onclick="botAction({action:'emote',target:'starry'})" title="星星眼">星星眼</button>
-            <button class="emote-btn" onclick="botAction({action:'emote',target:'hug'})" title="抱抱">抱抱</button>
-            <button class="emote-btn" onclick="botAction({action:'emote',target:'angry'})" title="气鼓鼓">气鼓鼓</button>
+            <button class="emote-btn" onclick="triggerEmote('happy','cheer')"><svg class="ic xs"><use href="#i-smile"/></svg>开心</button>
+            <button class="emote-btn" onclick="triggerEmote('wave','wave')"><svg class="ic xs"><use href="#i-sparkles"/></svg>招手</button>
+            <button class="emote-btn" onclick="triggerEmote('shy','idle')"><svg class="ic xs"><use href="#i-heart"/></svg>害羞</button>
+            <button class="emote-btn" onclick="triggerEmote('starry','cheer')"><svg class="ic xs"><use href="#i-star"/></svg>星星眼</button>
+            <button class="emote-btn" onclick="triggerEmote('hug','wave')"><svg class="ic xs"><use href="#i-smile"/></svg>抱抱</button>
+            <button class="emote-btn" onclick="triggerEmote('angry','mine')"><svg class="ic xs"><use href="#i-flame"/></svg>气鼓鼓</button>
           </div>
         </section>
       </aside>
 
       <!-- Right Main Workspace -->
       <section class="main-panel">
-        <nav class="tab-bar glass">
-          <button class="tab-btn active" data-tab="overview" onclick="switchTab('overview')">伴玩动态与背包</button>
-          <button class="tab-btn" data-tab="builder" onclick="switchTab('builder')">蓝图与投影建造</button>
-          <button class="tab-btn" data-tab="brain" onclick="switchTab('brain')">大脑 · 看屏 · 备用API</button>
-          <button class="tab-btn" data-tab="bot" onclick="switchTab('bot')">联机桥接与开关</button>
-          <button class="tab-btn" data-tab="logs" onclick="switchTab('logs')">日志与诊断</button>
+        <nav class="tab-bar glass" role="tablist">
+          <button class="tab-btn active" role="tab" data-tab="overview" onclick="switchTab('overview')">
+            <svg class="ic"><use href="#i-compass"/></svg><span>伴玩动态与背包</span>
+          </button>
+          <button class="tab-btn" role="tab" data-tab="builder" onclick="switchTab('builder')">
+            <svg class="ic"><use href="#i-cube"/></svg><span>蓝图与投影建造</span>
+          </button>
+          <button class="tab-btn" role="tab" data-tab="brain" onclick="switchTab('brain')">
+            <svg class="ic"><use href="#i-brain"/></svg><span>大脑 · 声效 · API</span>
+          </button>
+          <button class="tab-btn" role="tab" data-tab="bot" onclick="switchTab('bot')">
+            <svg class="ic"><use href="#i-plug"/></svg><span>联机桥接与开关</span>
+          </button>
+          <button class="tab-btn" role="tab" data-tab="logs" onclick="switchTab('logs')">
+            <svg class="ic"><use href="#i-activity"/></svg><span>日志与诊断</span>
+          </button>
         </nav>
 
-        <!-- TAB 1: Overview / Timeline / Backpack / Chat -->
+        <!-- TAB 1: Overview / Plan Timeline / Waypoints & Memory / 3-Way Inventory / Chat -->
         <div class="tab-pane active" id="tab-overview">
+          <!-- Plan Timeline & Chat Composer -->
           <div class="glass card">
-            <div class="card-head">
-              <div>
-                <div class="card-title">正在进行 & 多步任务</div>
-                <div class="card-sub" id="task-summary">当前空闲 · 随时语音或在这里喊我</div>
+            <div class="card-head tight">
+              <div class="title-with-ic">
+                <svg class="ic accent"><use href="#i-bolt"/></svg>
+                <div>
+                  <div class="card-title">多步任务计划与指挥</div>
+                  <div class="card-sub" id="task-summary">当前空闲 · 随时语音或在这里喊我</div>
+                </div>
               </div>
-              <span class="pill soft" id="vision-hint-pill">联机后自动省流停看屏</span>
+              <div class="workflow-chips">
+                <button class="wf-chip" onclick="runWorkflow('iron_tools','筹备铁工具')">筹备铁工具</button>
+                <button class="wf-chip" onclick="runWorkflow('sort_chests','整理共享箱')">整理共享箱</button>
+                <button class="wf-chip" onclick="runWorkflow('rest_home','回基地休整')">回基地休整</button>
+                <span class="pill soft" id="vision-hint-pill">智能省流</span>
+              </div>
             </div>
-            <div class="steps-wrap" id="task-steps">
-              <div class="empty-tip">暂时没有执行中的实体任务。你可以点左侧「跟我来 / 挖铁矿」，或者直接开麦聊天。</div>
+            <div class="plan-timeline" id="task-steps">
+              <div class="empty-tip">暂无执行中的多步任务。可点右上角「筹备铁工具 / 整理共享箱 / 回基地休整」，或直接发话。</div>
             </div>
             <div class="chat-composer">
-              <input type="text" id="chat-input" placeholder="直接对晓伊说句话，或发指令（如：帮我挖点铁 / 思考调高 / 联机别看屏）…" onkeydown="if(event.key==='Enter')sendChatInput()" />
-              <button class="btn primary" onclick="sendChatInput()">发送</button>
+              <input type="text" id="chat-input" placeholder="对晓伊说话或派发任务（如：帮我挖点铁 / 记住家在山谷东边 / 思考调高）…" onkeydown="if(event.key==='Enter')sendChatInput()" />
+              <button class="btn primary" onclick="sendChatInput()"><svg class="ic sm"><use href="#i-send"/></svg><span>发送</span></button>
             </div>
           </div>
 
+          <!-- Waypoints + Collapsible Memory Notes 2-Column Strip -->
+          <div class="overview-split">
+            <!-- Waypoints / 基地传送点 -->
+            <div class="glass card compact-card">
+              <div class="card-head tight">
+                <div class="title-with-ic">
+                  <svg class="ic accent"><use href="#i-pin"/></svg>
+                  <div class="card-title">基地传送点 · Waypoints</div>
+                </div>
+                <div class="btn-group tight">
+                  <button class="btn xs" onclick="botAction({action:'set_home'})"><svg class="ic xs"><use href="#i-home"/></svg>设家</button>
+                  <button class="btn xs" onclick="botAction({action:'go_home'})">回基地</button>
+                  <button class="btn xs primary-soft" onclick="toggleWpForm()"><svg class="ic xs"><use href="#i-plus"/></svg>添加</button>
+                </div>
+              </div>
+              <div class="inline-form hidden" id="wp-add-form">
+                <input type="text" id="wp-name" placeholder="名称（如 铁矿洞）" />
+                <input type="number" id="wp-x" placeholder="X" />
+                <input type="number" id="wp-y" placeholder="Y" />
+                <input type="number" id="wp-z" placeholder="Z" />
+                <select id="wp-dim">
+                  <option value="overworld">主世界</option>
+                  <option value="nether">下界</option>
+                  <option value="end">末地</option>
+                </select>
+                <button class="btn xs primary" onclick="addWaypoint()">保存</button>
+              </div>
+              <div class="wp-list" id="waypoints-list">
+                <div class="empty-tip">尚未记录传送点，点「设家」或「+ 添加」。</div>
+              </div>
+            </div>
+
+            <!-- Memory Notes / 长期记忆便签 -->
+            <div class="glass card compact-card" id="memory-card">
+              <div class="card-head tight">
+                <div class="title-with-ic">
+                  <svg class="ic accent-3"><use href="#i-note"/></svg>
+                  <div class="card-title">长期记忆便签 <span class="count-tag mono" id="memory-count">0</span></div>
+                </div>
+                <div class="btn-group tight">
+                  <button class="btn xs" onclick="toggleMemoryCollapse()" id="btn-mem-toggle" title="折叠或展开">
+                    <svg class="ic xs"><use href="#i-chevron"/></svg>
+                  </button>
+                </div>
+              </div>
+              <div id="memory-body">
+                <div class="mem-composer">
+                  <input type="text" id="mem-text" placeholder="记录偏好/坐标/约定…" onkeydown="if(event.key==='Enter')addMemoryNote()" />
+                  <select id="mem-tag">
+                    <option value="基地">基地</option>
+                    <option value="偏好">偏好</option>
+                    <option value="任务">任务</option>
+                    <option value="矿脉">矿脉</option>
+                  </select>
+                  <button class="btn xs primary" onclick="addMemoryNote()">添加</button>
+                </div>
+                <div class="mem-list" id="memory-list">
+                  <div class="empty-tip">还没有长期记忆便签。</div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 3-Way Inventory Switcher -->
           <div class="glass card">
-            <div class="card-head">
-              <div>
-                <div class="card-title" id="inv-title">随身 36 格背包 / 存档实况</div>
+            <div class="card-head tight">
+              <div class="inv-head-left">
+                <div class="inv-tabs" role="tablist">
+                  <button class="inv-tab active" data-invtab="backpack" onclick="switchInvTab('backpack')">
+                    <svg class="ic xs"><use href="#i-bag"/></svg><span>随身 36 格</span>
+                  </button>
+                  <button class="inv-tab" data-invtab="chests" onclick="switchInvTab('chests')">
+                    <svg class="ic xs"><use href="#i-chest"/></svg><span id="lbl-inv-chests">共享箱子 (0)</span>
+                  </button>
+                  <button class="inv-tab" data-invtab="craft" onclick="switchInvTab('craft')">
+                    <svg class="ic xs"><use href="#i-hammer"/></svg><span id="lbl-inv-craft">可合成推荐</span>
+                  </button>
+                </div>
                 <div class="card-sub" id="inv-subtitle">实体连接后实时显示背包与装备；离线时展示存档只读速览</div>
               </div>
-              <span class="pill soft" id="inv-count">离线模式</span>
+              <div class="btn-group tight">
+                <button class="btn xs hidden" id="btn-scan-chests" onclick="botAction({action:'scan_chests'})"><svg class="ic xs"><use href="#i-refresh"/></svg>扫描箱子</button>
+                <button class="btn xs hidden" id="btn-equip-best" onclick="botAction({action:'equip_best'})"><svg class="ic xs"><use href="#i-shield"/></svg>换最优装备</button>
+                <span class="pill soft mono" id="inv-count">离线模式</span>
+              </div>
             </div>
-            <div id="save-overview" class="save-grid"></div>
-            <div id="backpack-section" class="hidden">
-              <div class="equip-strip" id="equip-strip"></div>
-              <div class="inv-grid" id="inv-grid"></div>
+
+            <!-- Panel A: Backpack / Save Overview -->
+            <div id="inv-pane-backpack">
+              <div id="save-overview" class="save-grid"></div>
+              <div id="backpack-section" class="hidden">
+                <div class="equip-strip" id="equip-strip"></div>
+                <div class="inv-grid" id="inv-grid"></div>
+              </div>
+            </div>
+
+            <!-- Panel B: Shared Chests Cache -->
+            <div id="inv-pane-chests" class="hidden">
+              <div id="shared-chests-grid" class="chests-grid">
+                <div class="empty-tip">尚未扫描到附近共享箱子。点击右上角「扫描箱子」建立箱库索引。</div>
+              </div>
+            </div>
+
+            <!-- Panel C: Craft Suggestions -->
+            <div id="inv-pane-craft" class="hidden">
+              <div id="craft-list" class="craft-grid">
+                <div class="empty-tip">暂无合成推荐数据，实体在线后自动结合背包与箱子库存计算。</div>
+              </div>
             </div>
           </div>
 
+          <!-- Realtime Chat Feed -->
           <div class="glass card chat-card">
-            <div class="card-head compact">
-              <div class="card-title">实时对话与字幕流</div>
-              <span class="card-sub" id="usage-mini">等待对话…</span>
+            <div class="card-head tight">
+              <div class="title-with-ic">
+                <svg class="ic accent-2"><use href="#i-sparkles"/></svg>
+                <div class="card-title">实时对话与字幕流</div>
+              </div>
+              <span class="card-sub mono" id="usage-mini">等待对话…</span>
             </div>
             <div class="chat-feed" id="chat-feed">
               <div class="empty-tip">还没有对话记录。按 Alt+V 开麦、在 MC 聊天框打字，或在上方直接发送消息即可开始。</div>
@@ -183,9 +611,12 @@
         <!-- TAB 2: Blueprint & Schematic Builder -->
         <div class="tab-pane" id="tab-builder">
           <div id="build-checkpoint-banner" class="glass card ckpt-banner hidden">
-            <div>
-              <strong id="ckpt-title">发现未完成的建造断点</strong>
-              <span id="ckpt-desc" class="card-sub"></span>
+            <div class="title-with-ic">
+              <svg class="ic warn-ic"><use href="#i-warn"/></svg>
+              <div>
+                <strong id="ckpt-title">发现未完成的建造断点</strong>
+                <span id="ckpt-desc" class="card-sub"></span>
+              </div>
             </div>
             <div class="btn-group">
               <button class="btn primary sm" onclick="resumeBuildCheckpoint()">继续上次建造</button>
@@ -197,32 +628,43 @@
             <!-- Left Catalog -->
             <div class="builder-col">
               <div class="glass card">
-                <div class="card-head compact">
-                  <div class="card-title">上传投影 (.litematic / .schem)</div>
-                  <button class="btn xs" onclick="loadSchematics(true)">刷新</button>
+                <div class="card-head tight">
+                  <div class="title-with-ic">
+                    <svg class="ic accent"><use href="#i-upload"/></svg>
+                    <div class="card-title nowrap">上传投影文件</div>
+                  </div>
+                  <button class="btn xs" onclick="loadSchematics(true)"><svg class="ic xs"><use href="#i-refresh"/></svg>刷新</button>
                 </div>
                 <label class="drop-zone" id="drop-zone">
                   <input type="file" id="sch-file-input" accept=".litematic,.schem" hidden onchange="uploadSchematicFile(this.files[0])" />
-                  <strong>拖入投影文件，或点击选择</strong>
-                  <span>自动解析全部朝向、红石档位与中文材料清单</span>
+                  <div class="dz-icon"><svg class="ic"><use href="#i-upload"/></svg></div>
+                  <strong>拖入 .litematic / .schem</strong>
+                  <span>自动解析朝向、红石档位与中文材料</span>
                 </label>
               </div>
 
               <div class="glass card">
-                <div class="card-head compact">
-                  <div class="card-title">AI 自然语言建房</div>
-                  <span class="badge-soft">适合常规建筑</span>
+                <div class="card-head tight">
+                  <div class="title-with-ic">
+                    <svg class="ic accent-3"><use href="#i-sparkles"/></svg>
+                    <div class="card-title nowrap">AI 自然语言建房</div>
+                  </div>
+                  <span class="badge-soft">常规建筑</span>
                 </div>
                 <div class="nl-arch-box">
-                  <input type="text" id="nl-arch-input" placeholder="如：9x9 樱花木凉亭带四角灯笼" onkeydown="if(event.key==='Enter')generateAiBlueprint()" />
+                  <input type="text" id="nl-arch-input" placeholder="如：9x9 樱花凉亭带灯笼" onkeydown="if(event.key==='Enter')generateAiBlueprint()" />
                   <button class="btn primary sm" id="btn-nl-gen" onclick="generateAiBlueprint()">生成</button>
                 </div>
               </div>
 
               <div class="glass card catalog-card">
-                <div class="card-head compact"><div class="card-title">本地投影与 AI 蓝图</div></div>
+                <div class="card-head tight">
+                  <div class="card-title">本地投影与 AI 蓝图</div>
+                </div>
                 <div id="sch-files-list" class="bp-list"><div class="empty-tip">暂未扫描到投影文件</div></div>
-                <div class="card-head compact" style="margin-top:12px;"><div class="card-title">内置经典蓝图（已校验）</div></div>
+                <div class="card-head tight section-gap">
+                  <div class="card-title">内置经典蓝图（已校验）</div>
+                </div>
                 <div id="sch-presets-list" class="bp-list"></div>
               </div>
             </div>
@@ -230,20 +672,22 @@
             <!-- Right Inspector & Build Console -->
             <div class="builder-col">
               <div class="glass card">
-                <div class="card-head">
+                <div class="card-head tight">
                   <div>
                     <div class="card-title" id="bp-title">请选择左侧投影或蓝图</div>
                     <div class="card-sub" id="bp-meta">支持互动层剖面预览 · 精确朝向旋转 · 双模式施工</div>
                   </div>
-                  <span class="pill info" id="bp-size-pill">-- × -- × --</span>
+                  <span class="pill info mono" id="bp-size-pill">-- × -- × --</span>
                 </div>
 
                 <div class="layer-stage">
-                  <canvas id="layer-canvas" width="520" height="270"></canvas>
+                  <canvas id="layer-canvas" width="600" height="276"></canvas>
+                  <div class="layer-crosshair mono hidden" id="layer-readout">X:-- Z:--</div>
                   <div class="layer-tooltip hidden" id="layer-tooltip"></div>
                 </div>
+
                 <div class="layer-controls">
-                  <span class="layer-lbl" id="layer-label">Y 层：0 / 0</span>
+                  <span class="layer-lbl mono" id="layer-label">Y 层：0 / 0</span>
                   <input type="range" id="layer-slider" min="0" max="0" value="0" oninput="onLayerSliderChange(this.value)" />
                   <div class="rot-group">
                     <button class="seg-btn active" data-rot="0" onclick="setBpRotation(0)">0°</button>
@@ -253,18 +697,30 @@
                   </div>
                 </div>
 
+                <div class="legend-strip" id="layer-legend"></div>
                 <div id="bp-warn-line" class="bp-warn hidden"></div>
 
-                <div class="card-head compact" style="margin-top:10px;">
-                  <div class="card-title">材料清单（中文）</div>
-                  <span class="card-sub" id="bp-block-count">0 块</span>
+                <div class="card-head tight section-gap">
+                  <div class="title-with-ic">
+                    <svg class="ic accent"><use href="#i-chest"/></svg>
+                    <div class="card-title">材料清单与库存差值</div>
+                  </div>
+                  <div class="diff-legend">
+                    <span class="dl-dot enough">充足</span>
+                    <span class="dl-dot partial">部分</span>
+                    <span class="dl-dot missing">缺料</span>
+                    <span class="card-sub mono" id="bp-block-count">0 块</span>
+                  </div>
                 </div>
-                <div id="bp-materials" class="mat-chips"><div class="empty-tip">选定蓝图后自动计算材料</div></div>
+                <div id="bp-materials" class="mat-chips"><div class="empty-tip">选定蓝图后自动计算材料与背包/共享箱差值</div></div>
               </div>
 
               <div class="glass card">
-                <div class="card-head compact">
-                  <div class="card-title">施工控制台</div>
+                <div class="card-head tight">
+                  <div class="title-with-ic">
+                    <svg class="ic accent-2"><use href="#i-hammer"/></svg>
+                    <div class="card-title">施工控制台</div>
+                  </div>
                   <span class="pill soft" id="build-state-pill">空闲</span>
                 </div>
 
@@ -278,11 +734,11 @@
                   </label>
                   <label>建造模式
                     <select id="bld-mode">
-                      <option value="precise">精准伴建（生电 100% 零误差）</option>
-                      <option value="survival">纯生存手摆（小建筑零指令）</option>
+                      <option value="precise">精准伴建（生电零误差）</option>
+                      <option value="survival">纯生存手摆（零指令）</option>
                     </select>
                   </label>
-                  <label><span>施工速度 (<b id="bld-speed-val">120</b> ms/块)</span>
+                  <label><span>施工速度 (<b class="mono" id="bld-speed-val">120</b> ms/块)</span>
                     <input type="range" id="bld-speed" min="40" max="400" step="10" value="120" oninput="document.getElementById('bld-speed-val').textContent=this.value" />
                   </label>
                 </div>
@@ -293,57 +749,150 @@
                   <input type="number" id="bld-z" placeholder="Z" value="0" />
                 </div>
 
-                <div class="toggle-strip" style="margin-top:8px;">
-                  <label class="switch-row"><input type="checkbox" id="bld-consume" checked /><span>精准模式扣除真实材料（缺料自动去箱子拿或暂停提醒）</span></label>
+                <div class="toggle-strip compact-top">
+                  <label class="toggle-switch">
+                    <input type="checkbox" id="bld-consume" checked />
+                    <span class="toggle-track"><span class="toggle-thumb"></span></span>
+                    <span class="toggle-text">精准模式扣除真实材料（缺料自动去共享箱取料或暂停提醒）</span>
+                  </label>
                 </div>
 
                 <div class="build-progress">
-                  <div class="bar"><div class="bar-fill build" id="bld-prog-bar" style="width:0%"></div></div>
+                  <div class="bar thick"><div class="bar-fill build" id="bld-prog-bar" style="width:0%"></div></div>
                   <div class="build-prog-meta">
                     <span id="bld-prog-text">等待开始施工</span>
-                    <span id="bld-prog-pct">0%</span>
+                    <span class="mono" id="bld-prog-pct">0%</span>
                   </div>
                 </div>
 
-                <div class="btn-group" style="margin-top:10px;">
-                  <button class="btn primary" onclick="startBuildCurrent()">开始建造</button>
-                  <button class="btn" onclick="buildCmd('pause')">暂停</button>
-                  <button class="btn" onclick="buildCmd('resume')">继续</button>
-                  <button class="btn ghost" onclick="buildCmd('cancel')">取消</button>
+                <div class="btn-group compact-top">
+                  <button class="btn primary" onclick="startBuildCurrent()"><svg class="ic xs"><use href="#i-play"/></svg><span>开始建造</span></button>
+                  <button class="btn" onclick="buildCmd('pause')"><svg class="ic xs"><use href="#i-pause"/></svg><span>暂停</span></button>
+                  <button class="btn" onclick="buildCmd('resume')"><svg class="ic xs"><use href="#i-play"/></svg><span>继续</span></button>
+                  <button class="btn ghost" onclick="buildCmd('cancel')"><svg class="ic xs"><use href="#i-cross"/></svg><span>取消</span></button>
                 </div>
               </div>
             </div>
           </div>
         </div>
 
-        <!-- TAB 3: Brain / Smart Vision / Fallback API -->
+        <!-- TAB 3: Brain / Companion Mode / Voice SFX / Smart Vision / Fallback API -->
         <div class="tab-pane" id="tab-brain">
+          <!-- Companion Mode & Voice SFX Mode -->
           <div class="glass card">
-            <div class="card-head">
-              <div>
-                <div class="card-title">智能看屏模式（省 AGY 额度）</div>
-                <div class="card-sub">和你进游戏联机时，默认自动停用周期截屏，改用实体 3D 坐标/背包/怪物感知</div>
+            <div class="card-head tight">
+              <div class="title-with-ic">
+                <svg class="ic accent"><use href="#i-sparkles"/></svg>
+                <div>
+                  <div class="card-title">陪伴性格模式 · Companion Mode</div>
+                  <div class="card-sub">决定晓伊的主动决策优先级（同步更新左侧快捷栏与游戏内实体行为）</div>
+                </div>
               </div>
+              <span class="pill ok" id="brain-mode-pill">陪玩跟随</span>
             </div>
-            <div class="mode-cards">
-              <button class="mode-card" data-vision="smart" onclick="setVisionMode('smart')">
-                <strong>智能省流（推荐）</strong>
-                <span>进游戏后自动关闭定时看屏；离线看你玩时恢复看屏；按 Alt+C 仍可临时看一眼</span>
+            <div class="companion-cards">
+              <button class="mode-card active" data-cmode="follow" onclick="setCompanionMode('follow')">
+                <div class="mc-ic"><svg class="ic"><use href="#i-walk"/></svg></div>
+                <strong>陪玩跟随</strong>
+                <span>贴身探索、提醒危险与吐槽互动</span>
               </button>
-              <button class="mode-card" data-vision="always" onclick="setVisionMode('always')">
-                <strong>始终看屏</strong>
-                <span>无论是否联机，都按频率截屏观察你的 MC 画面（视觉体验最全，额度消耗更高）</span>
+              <button class="mode-card" data-cmode="base_keeper" onclick="setCompanionMode('base_keeper')">
+                <div class="mc-ic"><svg class="ic"><use href="#i-home"/></svg></div>
+                <strong>基地管家</strong>
+                <span>整理共享箱、烧炼补货、照明护院</span>
               </button>
-              <button class="mode-card" data-vision="off" onclick="setVisionMode('off')">
-                <strong>关闭看屏</strong>
-                <span>仅在你手动按 Alt+C 或明确说「看屏幕」时才截屏，其余全程纯文字/状态对话</span>
+              <button class="mode-card" data-cmode="miner" onclick="setCompanionMode('miner')">
+                <div class="mc-ic"><svg class="ic"><use href="#i-pickaxe"/></svg></div>
+                <strong>矿洞搭子</strong>
+                <span>主动寻矿、插火把、防苦力怕岩浆</span>
+              </button>
+              <button class="mode-card" data-cmode="builder" onclick="setCompanionMode('builder')">
+                <div class="mc-ic"><svg class="ic"><use href="#i-cube"/></svg></div>
+                <strong>建筑助手</strong>
+                <span>配合投影分层取料与无误差伴建</span>
+              </button>
+              <button class="mode-card" data-cmode="guard" onclick="setCompanionMode('guard')">
+                <div class="mc-ic"><svg class="ic"><use href="#i-shield"/></svg></div>
+                <strong>护卫模式</strong>
+                <span>警戒半径内主动清怪并保护玩家</span>
               </button>
             </div>
           </div>
 
+          <!-- Voice SFX & Smart Vision -->
+          <div class="brain-split">
+            <div class="glass card">
+              <div class="card-head tight">
+                <div class="title-with-ic">
+                  <svg class="ic accent-2"><use href="#i-eye"/></svg>
+                  <div class="card-title">智能看屏模式（省额度）</div>
+                </div>
+              </div>
+              <div class="mode-cards vertical">
+                <button class="mode-card row-mode" data-vision="smart" onclick="setVisionMode('smart')">
+                  <div class="mc-ic"><svg class="ic"><use href="#i-bolt"/></svg></div>
+                  <div>
+                    <strong>智能省流（推荐）</strong>
+                    <span>联机时改用 3D 实体感知，离线恢复截屏；Alt+C 可临时看一眼</span>
+                  </div>
+                </button>
+                <button class="mode-card row-mode" data-vision="always" onclick="setVisionMode('always')">
+                  <div class="mc-ic"><svg class="ic"><use href="#i-eye"/></svg></div>
+                  <div>
+                    <strong>始终看屏</strong>
+                    <span>无论是否联机均周期截屏，视觉体验最全，额度消耗较高</span>
+                  </div>
+                </button>
+                <button class="mode-card row-mode" data-vision="off" onclick="setVisionMode('off')">
+                  <div class="mc-ic"><svg class="ic"><use href="#i-eye-off"/></svg></div>
+                  <div>
+                    <strong>关闭看屏</strong>
+                    <span>仅在手动 Alt+C 或明确指令时截屏，全程纯文本与状态对话</span>
+                  </div>
+                </button>
+              </div>
+            </div>
+
+            <div class="glass card">
+              <div class="card-head tight">
+                <div class="title-with-ic">
+                  <svg class="ic accent-3"><use href="#i-volume"/></svg>
+                  <div class="card-title">语音播报与音效风格</div>
+                </div>
+              </div>
+              <div class="mode-cards vertical">
+                <button class="mode-card row-mode active" data-vsfx="edge_tts" onclick="setVoiceSfxMode('edge_tts')">
+                  <div class="mc-ic"><svg class="ic"><use href="#i-volume"/></svg></div>
+                  <div>
+                    <strong>Edge-TTS 语音</strong>
+                    <span>自然中文神经网络配音，适合开黑与沉浸陪玩</span>
+                  </div>
+                </button>
+                <button class="mode-card row-mode" data-vsfx="animalese" onclick="setVoiceSfxMode('animalese')">
+                  <div class="mc-ic"><svg class="ic"><use href="#i-music"/></svg></div>
+                  <div>
+                    <strong>森语气泡音效</strong>
+                    <span>轻量萌系音节气泡声（类似动森），零延迟不打扰游戏原声</span>
+                  </div>
+                </button>
+                <button class="mode-card row-mode" data-vsfx="silent" onclick="setVoiceSfxMode('silent')">
+                  <div class="mc-ic"><svg class="ic"><use href="#i-mic-off"/></svg></div>
+                  <div>
+                    <strong>纯字幕静音</strong>
+                    <span>仅显示浮层字幕与 MC 聊天栏消息，安静模式零声音输出</span>
+                  </div>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <!-- AGY Core Brain Settings -->
           <div class="glass card">
-            <div class="card-head">
-              <div class="card-title">AGY 主脑 · 频率 · 人设 · 声线</div>
+            <div class="card-head tight">
+              <div class="title-with-ic">
+                <svg class="ic accent"><use href="#i-brain"/></svg>
+                <div class="card-title">AGY 主脑 · 频率 · 人设 · 声线</div>
+              </div>
               <button class="btn primary sm" onclick="saveBrainConfig()">保存并应用</button>
             </div>
             <div class="form-grid">
@@ -387,39 +936,55 @@
                 </select>
               </label>
               <label class="inline-action">音色试听
-                <button class="btn" type="button" onclick="sendCmd('test_voice')">试听当前音色</button>
+                <button class="btn" type="button" onclick="sendCmd('test_voice')"><svg class="ic xs"><use href="#i-volume"/></svg><span>试听当前音色</span></button>
               </label>
             </div>
             <div class="toggle-strip">
-              <label class="switch-row"><input type="checkbox" id="cfg-proactive" /><span>开启主动搭话（Alt+X）</span></label>
-              <label class="switch-row"><input type="checkbox" id="cfg-local-chatter" /><span>0ms 本地事件搭话（下雨/天黑/低血量不耗额度）</span></label>
+              <label class="toggle-switch">
+                <input type="checkbox" id="cfg-proactive" />
+                <span class="toggle-track"><span class="toggle-thumb"></span></span>
+                <span class="toggle-text">开启主动搭话（Alt+X）</span>
+              </label>
+              <label class="toggle-switch">
+                <input type="checkbox" id="cfg-local-chatter" />
+                <span class="toggle-track"><span class="toggle-thumb"></span></span>
+                <span class="toggle-text">0ms 本地事件搭话（下雨/天黑/低血量零额度）</span>
+              </label>
             </div>
           </div>
 
+          <!-- Fallback API Provider Cards -->
           <div class="glass card">
-            <div class="card-head">
+            <div class="card-head tight">
               <div>
                 <div class="card-title">备用 API 自动回退链</div>
-                <div class="card-sub">平时 100% 走你的 AGY 额度；仅当 AGY 超时/报错/限流时自动切换备用模型并可一键测速</div>
+                <div class="card-sub">平时 100% 走 AGY 主脑；仅在超时/报错/限流时自动回退并支持一键测速</div>
               </div>
-              <label class="switch-row compact"><input type="checkbox" id="cfg-fb-enabled" onchange="saveFallbackConfig()" /><span>启用回退</span></label>
+              <div class="btn-group">
+                <label class="toggle-switch compact">
+                  <input type="checkbox" id="cfg-fb-enabled" onchange="saveFallbackConfig()" />
+                  <span class="toggle-track"><span class="toggle-thumb"></span></span>
+                  <span class="toggle-text">启用回退</span>
+                </label>
+                <button class="btn primary sm" onclick="saveFallbackConfig()">保存备用 API 配置</button>
+              </div>
             </div>
             <div id="fallback-list" class="fallback-list"></div>
-            <div class="card-footer">
-              <button class="btn primary sm" onclick="saveFallbackConfig()">保存备用 API 配置</button>
-            </div>
           </div>
         </div>
 
-        <!-- TAB 3: Bot / ViaProxy / Toggles -->
+        <!-- TAB 4: Bot / ViaProxy / Survival Reflexes / Toggles -->
         <div class="tab-pane" id="tab-bot">
           <div class="glass card">
-            <div class="card-head">
-              <div>
-                <div class="card-title">MC 26.2 局域网实体桥接（零额外物品）</div>
-                <div class="card-sub">在单人档点击「对局域网开放」后，这里会自动捕获端口；通过 ViaProxy 3.5.1 无损桥接 26.2</div>
+            <div class="card-head tight">
+              <div class="title-with-ic">
+                <svg class="ic accent"><use href="#i-plug"/></svg>
+                <div>
+                  <div class="card-title">MC 26.2 局域网实体桥接（零额外物品）</div>
+                  <div class="card-sub">点击「对局域网开放」后自动捕获端口；ViaProxy 3.5.1 无损桥接 26.2 协议</div>
+                </div>
               </div>
-              <span class="pill soft" id="lan-detect-pill" style="cursor:pointer" title="点击填入并保存" onclick="applyDetectedLanPort()">等待局域网端口…</span>
+              <button class="pill soft clickable" id="lan-detect-pill" title="点击填入并保存" onclick="applyDetectedLanPort()">等待局域网端口…</button>
             </div>
             <div class="form-grid">
               <label>服务器地址<input type="text" id="cfg-bot-host" placeholder="127.0.0.1" /></label>
@@ -435,27 +1000,74 @@
               <label>ViaProxy 本地端口<input type="number" id="cfg-bot-bridge-port" placeholder="25566" /></label>
             </div>
             <div class="card-footer spread">
-              <div class="mini-status" id="vp-status-line">正在检测 ViaProxy 与 Node.js 环境…</div>
+              <div class="vp-status-badge" id="vp-status-line">正在检测 ViaProxy 与 Node.js 环境…</div>
               <div class="btn-group">
-                <button class="btn" onclick="setupComponent('viaproxy')">下载 / 修复 ViaProxy</button>
-                <button class="btn" onclick="setupComponent('cpm')">安装 CPM 26.2 模组</button>
-                <button class="btn primary" onclick="saveBotConfig()">保存联机配置</button>
+                <button class="btn sm" onclick="setupComponent('viaproxy')"><svg class="ic xs"><use href="#i-download"/></svg>下载 / 修复 ViaProxy</button>
+                <button class="btn sm" onclick="setupComponent('cpm')"><svg class="ic xs"><use href="#i-cube"/></svg>安装 CPM 26.2 模组</button>
+                <button class="btn primary sm" onclick="saveBotConfig()">保存联机配置</button>
               </div>
             </div>
           </div>
 
           <div class="glass card">
-            <div class="card-head"><div class="card-title">陪伴行为与桌面开关</div></div>
+            <div class="card-head tight">
+              <div class="title-with-ic">
+                <svg class="ic accent-2"><use href="#i-shield"/></svg>
+                <div class="card-title">陪伴行为与生存反射开关</div>
+              </div>
+              <span class="pill soft mono" id="reflex-stats-pill">避险统计：--</span>
+            </div>
             <div class="toggles-grid">
-              <label class="switch-row"><input type="checkbox" id="cfg-bot-guard" /><span>怪物靠近自动护卫</span></label>
-              <label class="switch-row"><input type="checkbox" id="cfg-bot-torch" /><span>光线过暗自动插火把</span></label>
-              <label class="switch-row"><input type="checkbox" id="cfg-bot-sleep" /><span>夜晚提醒 / 配合睡觉</span></label>
-              <label class="switch-row"><input type="checkbox" id="cfg-bot-eat" /><span>饿了自动吃背包食物</span></label>
-              <label class="switch-row"><input type="checkbox" id="cfg-bot-chat" /><span>回复同步发到 MC 聊天栏</span></label>
-              <label class="switch-row"><input type="checkbox" id="cfg-cpm-emotes" /><span>说话时同步 CPM 3D 动作</span></label>
-              <label class="switch-row"><input type="checkbox" id="cfg-hud-enabled" /><span>显示游戏内毛玻璃浮层 HUD</span></label>
-              <label class="switch-row"><input type="checkbox" id="cfg-open-panel" /><span>启动时自动弹出本控制台</span></label>
-              <label class="switch-row"><input type="checkbox" id="cfg-start-muted" /><span>启动默认静音</span></label>
+              <label class="toggle-switch highlight">
+                <input type="checkbox" id="cfg-survival-reflexes" />
+                <span class="toggle-track"><span class="toggle-thumb"></span></span>
+                <span class="toggle-text">生存防爆 / 岩浆 / 残血避险</span>
+              </label>
+              <label class="toggle-switch">
+                <input type="checkbox" id="cfg-bot-guard" />
+                <span class="toggle-track"><span class="toggle-thumb"></span></span>
+                <span class="toggle-text">怪物靠近自动护卫</span>
+              </label>
+              <label class="toggle-switch">
+                <input type="checkbox" id="cfg-bot-torch" />
+                <span class="toggle-track"><span class="toggle-thumb"></span></span>
+                <span class="toggle-text">光线过暗自动插火把</span>
+              </label>
+              <label class="toggle-switch">
+                <input type="checkbox" id="cfg-bot-sleep" />
+                <span class="toggle-track"><span class="toggle-thumb"></span></span>
+                <span class="toggle-text">夜晚提醒 / 配合睡觉</span>
+              </label>
+              <label class="toggle-switch">
+                <input type="checkbox" id="cfg-bot-eat" />
+                <span class="toggle-track"><span class="toggle-thumb"></span></span>
+                <span class="toggle-text">饿了自动吃背包食物</span>
+              </label>
+              <label class="toggle-switch">
+                <input type="checkbox" id="cfg-bot-chat" />
+                <span class="toggle-track"><span class="toggle-thumb"></span></span>
+                <span class="toggle-text">回复同步发到 MC 聊天栏</span>
+              </label>
+              <label class="toggle-switch">
+                <input type="checkbox" id="cfg-cpm-emotes" />
+                <span class="toggle-track"><span class="toggle-thumb"></span></span>
+                <span class="toggle-text">说话时同步 CPM 3D 动作</span>
+              </label>
+              <label class="toggle-switch">
+                <input type="checkbox" id="cfg-hud-enabled" />
+                <span class="toggle-track"><span class="toggle-thumb"></span></span>
+                <span class="toggle-text">显示游戏内毛玻璃浮层 HUD</span>
+              </label>
+              <label class="toggle-switch">
+                <input type="checkbox" id="cfg-open-panel" />
+                <span class="toggle-track"><span class="toggle-thumb"></span></span>
+                <span class="toggle-text">启动时自动弹出本控制台</span>
+              </label>
+              <label class="toggle-switch">
+                <input type="checkbox" id="cfg-start-muted" />
+                <span class="toggle-track"><span class="toggle-thumb"></span></span>
+                <span class="toggle-text">启动默认静音</span>
+              </label>
             </div>
             <div class="card-footer">
               <button class="btn primary sm" onclick="saveBotConfig()">应用开关</button>
@@ -463,11 +1075,13 @@
           </div>
 
           <div class="glass card">
-            <div class="card-head"><div class="card-title">全局快捷键速查</div></div>
+            <div class="card-head tight">
+              <div class="card-title">全局快捷键速查</div>
+            </div>
             <div class="hotkey-grid">
               <div><kbd>Alt+V</kbd><span>开启 / 暂停持续语音对话</span></div>
               <div><kbd>Alt+X</kbd><span>开启 / 关闭主动看屏搭话</span></div>
-              <div><kbd>Alt+C</kbd><span>立刻看一眼屏幕 / 打断 AI 播报</span></div>
+              <div><kbd>Alt+C</kbd><span>立刻看一眼屏幕 / 打断播报</span></div>
               <div><kbd>Alt+P</kbd><span>打开 / 唤起本独立控制台</span></div>
             </div>
           </div>
@@ -476,24 +1090,40 @@
         <!-- TAB 5: Logs & Diagnostics -->
         <div class="tab-pane" id="tab-logs">
           <div class="glass card">
-            <div class="card-head compact">
-              <div class="card-title">系统全项健康体检</div>
-              <span class="card-sub">实时检测各子系统状态</span>
+            <div class="card-head tight">
+              <div class="title-with-ic">
+                <svg class="ic accent"><use href="#i-activity"/></svg>
+                <div>
+                  <div class="card-title">系统全项健康体检</div>
+                  <div class="card-sub">实时监测核心子系统、模组、桥接与生存反射状态</div>
+                </div>
+              </div>
+              <span class="pill ok mono" id="diag-summary-pill">健康监测中</span>
             </div>
             <div class="diag-grid" id="diag-grid"></div>
           </div>
+
           <div class="glass card">
-            <div class="card-head">
-              <div>
-                <div class="card-title">运行日志与缓存遥测</div>
-                <div class="card-sub" id="telemetry-line">AGY 会话状态 · 缓存命中率 · 延迟监控</div>
+            <div class="card-head tight">
+              <div class="title-with-ic">
+                <svg class="ic accent-2"><use href="#i-terminal"/></svg>
+                <div>
+                  <div class="card-title">运行日志与缓存遥测</div>
+                  <div class="card-sub mono" id="telemetry-line">AGY 会话状态 · 缓存命中率 · 延迟监控</div>
+                </div>
               </div>
-              <div class="btn-group">
-                <button class="btn sm" onclick="loadLogs()">立即刷新</button>
-                <button class="btn sm" onclick="sendCmd('show_guide')">重放启动引导卡片</button>
+              <div class="btn-group tight">
+                <div class="log-filters" role="group" aria-label="日志级别筛选">
+                  <button class="lf-btn active" data-lvl="ALL" onclick="setLogFilter('ALL')">全部</button>
+                  <button class="lf-btn" data-lvl="INFO" onclick="setLogFilter('INFO')">INFO</button>
+                  <button class="lf-btn" data-lvl="WARN" onclick="setLogFilter('WARN')">WARN</button>
+                  <button class="lf-btn" data-lvl="ERROR" onclick="setLogFilter('ERROR')">ERROR</button>
+                </div>
+                <button class="btn xs" onclick="loadLogs()"><svg class="ic xs"><use href="#i-refresh"/></svg>刷新</button>
+                <button class="btn xs" onclick="sendCmd('show_guide')">启动引导</button>
               </div>
             </div>
-            <pre class="log-box" id="log-box">正在加载日志…</pre>
+            <div class="log-box" id="log-box"><div class="empty-tip">正在加载日志…</div></div>
           </div>
         </div>
       </section>

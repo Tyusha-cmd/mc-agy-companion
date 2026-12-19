@@ -1,6 +1,6 @@
-# MC AGY Companion v3.0
+# MC AGY Companion v4.0
 
-> 基于 **Antigravity CLI (`agy`)** + **Zero-CDN 独立桌面控制台（360° 3D 皮肤 + 蓝图建造层剖面预览）** + **`.litematic` / `.schem` / AI 自然语言双模式建造引擎** + **MC 26.2 实体陪玩（ViaProxy + Mineflayer，零额外物品）** + **CPM 3D 立体皮肤** + **SenseVoice-Small (CPU 离线语音)** 的 Minecraft 26.2 全能陪玩搭子。
+> 基于 **Antigravity CLI (`agy`)** + **Zero-CDN 三主题 Atelier 独立桌面控制台（活态 3D 舞台 / 传送点 / 记忆便签 / 共享箱 / 材料差额）** + **MC 26.2 实体陪玩（ViaProxy + Mineflayer，零额外物品）** + **战术生存反射 + 递归自动合成 + 智能熔炼** + **`.litematic` / `.schem` / AI 双模式蓝图建造** + **SenseVoice-Small (CPU 离线语音) & 森语气泡音效** 的 Minecraft 26.2 全能陪玩搭子。
 
 ![Control Panel Preview](assets/panel_preview.png)
 
@@ -8,27 +8,44 @@
 
 ![HUD Preview](assets/hud_preview.png)
 
-## v3.0 核心亮点
+## 怎么打开独立控制面板
 
-- **投影与蓝图建造引擎（`.litematic` / `.schem` / 经典预设 / AI 建房）**：
-  - **精确 Litematica 解码**：完整支持多区域、负 `Size` 尺寸与跨 64 位无符号整数位压缩方块状态（全部朝向、上下半砖、中继器档位、活板门开关、含水属性），自动计算中文材料清单并渲染**互动式 2D 层剖面 Canvas（含整栋建筑底图幽灵轮廓 + 悬停查方块中文名 + 0°/90°/180°/270° 旋转）**；
-  - **双施工模式**：**精准伴建**（生电机器 100% 零误差，支持可选「扣除真实材料」并自动去箱子取料 / 缺料暂停提醒）与 **纯生存手摆**（零指令寻路放置）；自带 **断点续建** (`runtime/build_job.json`)；
-  - **6 套已校验内置蓝图**：满级 15 书架附魔台、四联全自动熔炉组、简易全自动甘蔗收割机、防烧毁安全刷石机、单片防溢出分类机模块、温馨橡木斜顶小木屋；
-  - **AI 自然语言建房**：口头或输入框描述常规建筑（如“9×9 樱花木凉亭”），自动编译成结构化蓝图并预览材料后开建。
-- **全项健康体检与稳定性加固**：修复实体自发言回声死循环、HUD 开关真实隐藏/显示、麦克风断线自动重连与 TTS 尾音防误触发、护卫 14 格牵引绳、局域网权限中文提示及局域网端口自动同步。
-- **独立毛玻璃桌面控制台（`Alt+P`）**：本地 Zero-CDN HTTP 后端 + Edge/Chrome `--app=` 无边框独立窗口；集成 **360° 可拖拽 CSS3D 角色舞台**、影棚四视图、实时 **36 格中文背包与装备**、多步任务时间轴、模型/频率/音色热切换、**备用 API 配置与一键测速**、8 项健康体检与缓存命中遥测。
-- **智能省流看屏模式（Smart Vision）**：
-  - **离线独玩时**：按频率截屏看你的屏幕陪聊；
-  - **实体联机时**：自动暂停周期截屏，改用实体 3D 坐标 / 血量 / 周围怪物 / 背包感知，大幅节省 AGY 额度！
-  - 随时按 **`Alt+C`** 或说「看屏幕」仍可临时看一眼画面。
-- **真·进游戏陪你开荒（零额外自定义物品/方块）**：
-  - 单人档点「对局域网开放」后自动识别端口；通过 **ViaProxy 3.5.1** 无损桥接 MC 26.2 ↔ Mineflayer；
-  - 支持：跟随、传送到身边、挖矿、砍树补苗、自动插火把、怪物护卫、钓鱼、存箱子、递物品、晚上睡觉、基础合成与 0ms 短指令快路由（不耗 LLM 额度）。
-- **CPM 3D 立体皮肤 + 10 组表情动作**：
-  - 内置两套原创 64×64 Slim 皮肤与合法 CPM v1 `.cpmproject`（薄荷少女 3D / 星空裙 3D），支持原版 2D 皮肤回退；
-  - 纯外观模组，不往存档写入任何自定义方块或物品。
-- **直接复用 Antigravity 账号与 AGY 额度 + 备用 API 回退链**：默认 `Gemini Helium (Medium)`，常驻 `stream-json` 长对话高缓存命中；可选配置 DeepSeek / 智谱 GLM / Gemini API / Ollama 作为 AGY 异常时的自动回退。
-- **零显存占用离线中文语音**：本地 **Sherpa-ONNX SenseVoice-Small (INT8, CPU)** + **Silero VAD** + **Edge-TTS** + 说话打断（Barge-in）+ **0ms 本地事件搭话**。
+- **启动自动弹出**：双击桌面 **`启动MC陪玩`** 后自动以无边框独立窗口打开（Edge / Chrome `--app=` 模式）。
+- **随时唤起**：游戏内或桌面随时按 **`Alt+P`**。
+- **托盘菜单**：右键系统托盘图标 → 点击加粗默认项 **`打开独立控制面板 (Alt+P)`**。
+
+## v4.0 核心升级（吸收 Mindcraft / GeminiCat / minecraft-companion / Voyager / Project AIRI / Baritone / Litematica 精华）
+
+### 1. Atelier 独立桌面控制台 UI 大改版（100% Zero-CDN 离线可用）
+- **三套即时切换主题**：**星雾薄荷（`mint`）**、**樱花晨曦（`sakura` 浅色毛玻璃）**、**星穹夜紫（`nebula`）**，记忆保存于 `localStorage`。
+- **活态 3D Slim 舞台**：全息发光圆台、氛围光晕随状态联动、5 组姿态动画（`呼吸待机 / 散步 / 招手 / 欢呼 / 挖矿`）与 360° 拖拽预览、影棚四视图与 CPM 3D 皮肤一键切换。
+- **45+ 定制内联 SVG 图标 + 全量动画拨动开关**（彻底替换原生粗糙复选框）。
+- **一站式陪玩工作台**：
+  - **多步任务计划时间轴** + 一键宏流程（`筹备铁工具` / `整理共享箱` / `回基地休整`）；
+  - **基地传送点（Waypoints）** 与 **长期记忆便签（Memory Notes）**；
+  - **三合一库存面板**：`随身 36 格背包` | `共享箱子库存` | `可合成推荐`；
+  - **蓝图 2D 剖面画布 + 实时库存差额对照（充足 / 部分 / 缺料）**；
+  - **9 项健康体检卡片 + 分级可筛选彩色日志**（`ALL / INFO / WARN / ERROR`）。
+
+### 2. 实体伙伴生存反射 & 自主能力（零额外 MC 物品 / 纯 JS 依赖 / 0 显存）
+- **战术生存反射引擎 (`bot/src/reflex.js`)**：零 LLM 毫秒级响应——岩浆/着火脱困（下界自动禁用放水并提醒猪灵金甲）、溺水浮起、苦力怕贴脸闪避+副手举盾、低血量撤退吃高饱和度食物、卡墙脱困看门狗、附近掉落物自动拾取。
+- **5 大陪伴性格模式**：`陪玩跟随 (follow)` / `基地管家 (base_keeper)` / `矿洞搭子 (miner)` / `建筑助手 (builder)` / `护卫模式 (guard)`，支持自动睡觉与农田收种。
+- **递归自动合成、智能熔炼与自动换装 (`src/craft_planner.py`, `bot/src/crafting.js`, `bot/src/equip.js`)**：复用 MC 26.2 `kb/recipes_index.json`（1,585 条配方），自动解析木板/原木标签与中间产物、优先从共享箱索引取料、自动放工作台、按需选高炉/烟熏炉/熔炉、自动穿戴最优护甲/工具/武器（保留 3 点耐久保护）。
+- **结构化长期记忆 + 传送点 + 共享箱索引 (`src/memory_store.py`)**：原子写入 `runtime/memory_store.json`，按中英文关键词相关度注入对话上下文；自动记录 `home` 与 `last_death`；大箱子双格合并去重，建造与合成优先查索引取料。
+- **多步计划执行器与可合成推荐 (`src/plan_runner.py`)**：内置 0-LLM 宏任务流程与可恢复重试提示。
+- **轻量化森语气泡音效 (`voice_sfx_mode`)**：支持 `Edge-TTS 语音` / `森语气泡音效 (animalese，纯 numpy 合成 0 显存)` / `纯字幕静音` 一键切换。
+
+### 3. 投影与蓝图建造引擎（`.litematic` / `.schem` / 经典预设 / AI 建房）
+- 精确解码 Litematica（支持多区域、负 `Size`、跨 64 位无符号整数位压缩方块状态）与 Sponge `.schem`；支持 0°/90°/180°/270° 全朝向旋转（含铁轨 `shape` 与合成器 `orientation`）。
+- 双施工模式：**精准伴建**（生电零误差，支持真实扣料与多箱自动取料）与 **纯生存手摆**（零指令寻路放置），内置断点续建。
+- 6 套已修复并结构校验的内置蓝图：满级 15 书架附魔台、四联全自动熔炉组、简易全自动甘蔗收割机、防烧毁安全刷石机、单片防溢出分类机模块、温馨橡木斜顶小木屋。
+- AI 自然语言建房（隔离会话不污染日常对话，支持参数正则校验）。
+
+### 4. v4.0 深度 Bug 修复与安全加固
+- **命令注入与防刷屏**：严格正则校验方块 ID/属性/玩家名，禁止 `chat` 执行斜杠命令，统一命令节流队列（>=125ms）。
+- **建造器稳定性**：精确对比方块 `props` 再跳过、消除门/床/双格植物双倍扣料、双层台阶 2 倍扣料、多箱 `try/finally` 防容器句柄泄漏、生存模式防卡自身碰撞箱。
+- **后端线程安全与容错**：`audio_stt.py` `_vad_lock`、非阻塞 `agy_brain.py` 超时队列、`audio_tts.py` 打断竞态修复、`config.py` 原子写入 + `.bak` 备份、`panel_server.py` 400/413 与 localhost Origin CSRF 校验、`log_watcher.py` UTF-8 半行缓冲与防回声加固、`mineflayer-auto-eat@5` `minHunger` 与毒食黑名单修复、`scripts/setup.ps1` 引导脚本修复。
+- **自动化回归套件**：新增 `tests/test_v4_regression.py`（23 项核心回归测试）。
 
 ## 快捷键
 
@@ -54,12 +71,6 @@ cd mc-agy-companion
 .\scripts\setup.ps1
 ```
 
-## 日常使用
-
-1. 双击桌面 **`启动MC陪玩`**（自动拉起桌面控制台 + 游戏内玻璃拟态 HUD，启动**默认静音**）。
-2. 想让她**进游戏一起玩**：在存档内按 `Esc → 对局域网开放`，控制台会自动识别端口，点击右上角 **`一键连接实体伙伴`** 即可（默认自动开启智能省流，不再定时截屏）。
-3. **3D 皮肤生效方式**：已自动安装官方 `CustomPlayerModels-Fabric-26.2` 模组；可在控制台左侧下载 `xiaoyi_mint_3d.cpmproject` 或 `xiaoyi_starry_3d.cpmproject` 并在游戏内 CPM 编辑器导入，或一键切回原版 2D 皮肤。
-
 ## 项目结构
 
 ```text
@@ -68,10 +79,11 @@ mc-agy-companion/
 ├── assets/
 │   ├── skins/                # 原创 64x64 Slim 皮肤与 4 视角影棚预览
 │   └── cpm/                  # 双套 CPM v1 .cpmproject 3D 模型（含 10 组动作）
-├── bot/                      # 纯 JS Mineflayer 实体伙伴 + 双模式蓝图施工器（零额外物品）
-├── panel/                    # Zero-CDN 独立毛玻璃控制台前端（含 CSS3D 角色舞台 + 2D 层剖面画布）
+├── bot/src/                  # 纯 JS Mineflayer 伙伴（index/state/body/equip/reflex/crafting/skills/builder）
+├── panel/                    # Zero-CDN 三主题 Atelier 控制台（index.html / styles.css / app.js）
 ├── scripts/                  # setup.ps1 / build_3d_skins.py / setup_cpm.py / setup_viaproxy.py / build_mc_kb.py
-├── src/                      # main.py / schematic_parser.py / blueprint_presets.py / nl_architect.py / bot_bridge.py / ...
+├── src/                      # main / memory_store / craft_planner / plan_runner / schematic_parser / ...
+├── tests/                    # test_v4_regression.py（23 项回归测试）
 └── tools/                    # mc_kb_lookup.py / mc_save_info.py（严格只读）
 ```
 

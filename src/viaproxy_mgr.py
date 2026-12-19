@@ -17,13 +17,11 @@ VIAPROXY_JAR = ROOT_DIR / "runtime" / "viaproxy" / "ViaProxy-3.5.1.jar"
 
 
 def find_java_executable() -> str | None:
-    """Find Java 21+ on PATH or inside CurseForge Minecraft runtime folders."""
     on_path = shutil.which("java") or shutil.which("java.exe")
     if on_path:
         return on_path
     cf_runtime = Path.home() / "curseforge" / "minecraft" / "Install" / "runtime"
     if cf_runtime.exists():
-        # Prefer java-runtime-epsilon (Java 25), then delta (Java 21), then any java.exe
         candidates = sorted(
             cf_runtime.rglob("java.exe"),
             key=lambda p: (
@@ -33,7 +31,6 @@ def find_java_executable() -> str | None:
         )
         if candidates:
             return str(candidates[0])
-    # Check official .minecraft runtime as fallback
     appdata = os.environ.get("APPDATA", "")
     if appdata:
         mc_rt = Path(appdata) / ".minecraft" / "runtime"
@@ -44,14 +41,27 @@ def find_java_executable() -> str | None:
     return None
 
 
-def wait_for_tcp(host: str, port: int, timeout_sec: float = 12.0) -> bool:
+def _is_port_open(host: str, port: int) -> bool:
+    try:
+        with socket.create_connection((host, port), timeout=0.25):
+            return True
+    except OSError:
+        return False
+
+
+def wait_for_tcp(
+    host: str,
+    port: int,
+    timeout_sec: float = 12.0,
+    is_alive: Callable[[], bool] | None = None,
+) -> bool:
     deadline = time.monotonic() + timeout_sec
     while time.monotonic() < deadline:
-        try:
-            with socket.create_connection((host, port), timeout=0.4):
-                return True
-        except OSError:
-            time.sleep(0.25)
+        if is_alive is not None and not is_alive():
+            return False
+        if _is_port_open(host, port):
+            return True
+        time.sleep(0.25)
     return False
 
 
@@ -93,6 +103,10 @@ class ViaProxyManager:
                 if self.bind_port == bind_port and self.target == f"{backend_host}:{backend_port}":
                     return True, f"127.0.0.1:{bind_port}"
                 self._stop_locked()
+
+            if _is_port_open("127.0.0.1", bind_port):
+                self.last_error = f"ViaProxy 桥接端口 {bind_port} 已被其他程序占用"
+                return False, self.last_error
 
             java_exe = find_java_executable()
             if not java_exe:
@@ -149,19 +163,26 @@ class ViaProxyManager:
             self.last_error = ""
 
             def _drain() -> None:
-                if not proc.stdout:
-                    return
-                for line in proc.stdout:
-                    s = line.strip()
-                    if s:
-                        self._recent.append(s[-220:])
-                        if "ERROR" in s or "Exception" in s:
-                            self.last_error = s[-180:]
-                            self._log(f"[ViaProxy] {s[:200]}")
+                try:
+                    if not proc.stdout:
+                        return
+                    for line in proc.stdout:
+                        s = line.strip()
+                        if s:
+                            self._recent.append(s[-220:])
+                            if "ERROR" in s or "Exception" in s:
+                                self.last_error = s[-180:]
+                                self._log(f"[ViaProxy] {s[:200]}")
+                finally:
+                    try:
+                        if proc.stdout:
+                            proc.stdout.close()
+                    except Exception:
+                        pass
 
             threading.Thread(target=_drain, name="viaproxy-stdout", daemon=True).start()
 
-        if wait_for_tcp("127.0.0.1", bind_port, timeout_sec=timeout_sec):
+        if wait_for_tcp("127.0.0.1", bind_port, timeout_sec=timeout_sec, is_alive=lambda: proc.poll() is None):
             self._log(f"ViaProxy ready on 127.0.0.1:{bind_port} -> {backend_host}:{backend_port} ({backend_version})")
             return True, f"127.0.0.1:{bind_port}"
 
@@ -188,6 +209,11 @@ class ViaProxyManager:
                 proc.kill()
             except Exception:
                 pass
+        try:
+            if proc.stdout:
+                proc.stdout.close()
+        except Exception:
+            pass
 
     def stop(self) -> None:
         with self._lock:

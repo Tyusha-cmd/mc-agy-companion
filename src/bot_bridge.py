@@ -1,4 +1,4 @@
-"""Python manager for ViaProxy 26.2 bridge + Mineflayer companion bot HTTP API."""
+"""Python manager for ViaProxy 26.2 bridge + Mineflayer companion bot HTTP API (v4.0)."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
 import threading
 import time
 import urllib.error
@@ -21,6 +22,7 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 BOT_DIR = ROOT_DIR / "bot"
 BOT_ENTRY = BOT_DIR / "src" / "index.js"
 BUILD_CHECKPOINT_PATH = ROOT_DIR / "runtime" / "build_job.json"
+_CHECKPOINT_LOCK = threading.Lock()
 
 
 # 0ms fast-command router for short direct voice/chat orders (skips LLM latency & quota!)
@@ -35,6 +37,12 @@ FAST_BOT_PATTERNS: list[tuple[re.Pattern[str], dict[str, Any], str]] = [
     (re.compile(r"^(?:去睡觉|睡觉吧|晚安睡觉)$"), {"action": "sleep"}, "我去找床睡觉啦，晚安～"),
     (re.compile(r"^(?:去钓鱼|钓鱼吧)$"), {"action": "fish", "count": 2}, "我这就去水边甩竿～"),
     (re.compile(r"^(?:存箱子|存共享箱|东西放箱子)$"), {"action": "chest"}, "我去把多余材料放箱子里！"),
+    (re.compile(r"^(?:设家|记住这里|这里设家|把这设为基地)$"), {"action": "set_home"}, "记下啦，这里就是咱们的基地！"),
+    (re.compile(r"^(?:回家|回基地|回老家)$"), {"action": "go_home"}, "收到，我这就回基地～"),
+    (re.compile(r"^(?:扫箱子|扫描箱子|查箱子|整理箱子索引)$"), {"action": "scan_chests", "maxDist": 16}, "我这就去扫一圈附近箱子库存！"),
+    (re.compile(r"^(?:穿装备|换装备|自动穿甲|穿最好的甲)$"), {"action": "equip_best"}, "好嘞，我换上最好的装备和盾牌！"),
+    (re.compile(r"^(?:收菜|收割庄稼|收麦子|收农作物)$"), {"action": "farm", "count": 16}, "我去收成熟的庄稼顺便补种～"),
+    (re.compile(r"^(?:切森语|森语模式|切换森语|开森语)$"), {"action": "set_voice_sfx", "mode": "animalese"}, "哔哔嘟嘟～已切到森语气泡音效！"),
     (re.compile(r"^(?:招手|挥挥手|打招呼)$"), {"action": "emote", "target": "wave"}, "嗨嗨！"),
     (re.compile(r"^(?:卖萌|比心|开心一下|笑一个)$"), {"action": "emote", "target": "happy"}, "嘿嘿，超开心～"),
     (re.compile(r"^(?:害羞|脸红)$"), {"action": "emote", "target": "shy"}, "呜，别老夸我啦……"),
@@ -46,22 +54,84 @@ FAST_BOT_PATTERNS: list[tuple[re.Pattern[str], dict[str, Any], str]] = [
     (re.compile(r"^(?:取消建造|不建了)$"), {"action": "build_cancel"}, "已取消当前建造任务。"),
 ]
 
+_CRAFT_RE = re.compile(r"^(?:合成|做个|做一个|帮我做)\s*([^\s，。！？!?,]{1,12})$")
+_SMELT_RE = re.compile(r"^(?:烧|熔炼|烤)\s*(\d{1,2})?\s*(?:个|块)?\s*([^\s，。！？!?,]{1,10})$")
+_ZH_ITEM_FAST: dict[str, str] = {
+    "火把": "torch",
+    "盾牌": "shield",
+    "铁镐": "iron_pickaxe",
+    "铁斧": "iron_axe",
+    "铁剑": "iron_sword",
+    "铁桶": "bucket",
+    "桶": "bucket",
+    "铁锭": "iron_ingot",
+    "铁": "iron_ingot",
+    "铁矿": "iron_ingot",
+    "金锭": "gold_ingot",
+    "金": "gold_ingot",
+    "金矿": "gold_ingot",
+    "铜锭": "copper_ingot",
+    "玻璃": "glass",
+    "工作台": "crafting_table",
+    "熔炉": "furnace",
+    "箱子": "chest",
+    "木棍": "stick",
+    "收纳袋": "bundle",
+    "牛肉": "cooked_beef",
+    "猪排": "cooked_porkchop",
+    "土豆": "baked_potato",
+}
+
 
 def match_fast_bot_command(text: str) -> tuple[dict[str, Any], str] | None:
     """Match crisp direct commands so they execute in 0ms without burning LLM quota."""
     clean = re.sub(r"[，。！？!?,.\s]+$", "", (text or "").strip())
-    if not clean or len(clean) > 12:
+    if not clean or len(clean) > 16:
         return None
     for pat, action, ack in FAST_BOT_PATTERNS:
         if pat.match(clean):
             return dict(action), ack
+
+    cm = _CRAFT_RE.match(clean)
+    if cm:
+        raw_item = cm.group(1).strip()
+        iid = _ZH_ITEM_FAST.get(raw_item, raw_item.lower())
+        if re.match(r"^[a-z0-9_]+$", iid):
+            return {"action": "recursive_craft", "target": iid, "count": 1}, f"好嘞，我去看看能不能合成 {raw_item}！"
+
+    sm = _SMELT_RE.match(clean)
+    if sm:
+        cnt = max(1, min(32, int(sm.group(1) or 4)))
+        raw_item = sm.group(2).strip()
+        iid = _ZH_ITEM_FAST.get(raw_item, raw_item.lower())
+        if re.match(r"^[a-z0-9_]+$", iid):
+            return {"action": "smelt", "target": iid, "count": cnt}, f"收到，我去烧 {cnt} 个 {raw_item}！"
     return None
+
+
+def _atomic_write_json(path: Path, data: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = json.dumps(data, ensure_ascii=False)
+    fd, tmp_name = tempfile.mkstemp(prefix=".bp_", suffix=".tmp", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(payload)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_name, path)
+    finally:
+        if os.path.exists(tmp_name):
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
 
 
 class BotBridge:
     def __init__(self, logger: Callable[[str], None] | None = None) -> None:
         self._log = logger or (lambda _m: None)
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
+        self._connect_lock = threading.Lock()
         self._proc: subprocess.Popen[str] | None = None
         self.viaproxy = ViaProxyManager(logger=self._log)
         self.api_port: int = 8781
@@ -91,7 +161,9 @@ class BotBridge:
         return bool(st.get("connected"))
 
     def _http_json(self, method: str, path: str, payload: dict[str, Any] | None = None, timeout: float = 2.0) -> tuple[int, dict[str, Any]]:
-        url = f"http://127.0.0.1:{self.api_port}{path}"
+        with self._lock:
+            port = self.api_port
+        url = f"http://127.0.0.1:{port}{path}"
         data = json.dumps(payload, ensure_ascii=False).encode("utf-8") if payload is not None else None
         headers = {"Content-Type": "application/json"} if data is not None else {}
         req = urllib.request.Request(url, data=data, headers=headers, method=method)
@@ -109,12 +181,14 @@ class BotBridge:
             return 0, {"ok": False, "error": str(e)}
 
     def connect(self, cfg: CompanionConfig, detected_player: str = "") -> tuple[bool, str]:
-        with self._lock:
-            self.starting = True
-            self.last_error = ""
-            self.api_port = int(cfg.bot_api_port or 8781)
-
+        if not self._connect_lock.acquire(blocking=False):
+            return False, "正在连接中，请稍候不要重复点击"
         try:
+            with self._lock:
+                self.starting = True
+                self.last_error = ""
+                self.api_port = int(cfg.bot_api_port or 8781)
+
             node = shutil.which("node") or shutil.which("node.exe")
             if not node:
                 self.last_error = "未检测到 Node.js（需要 Node 18+）"
@@ -158,6 +232,8 @@ class BotBridge:
                 "BOT_AUTO_TORCH": "1" if cfg.bot_auto_torch else "0",
                 "BOT_AUTO_SLEEP": "1" if cfg.bot_auto_sleep else "0",
                 "BOT_AUTO_EAT": "1" if cfg.bot_auto_eat else "0",
+                "BOT_SURVIVAL_REFLEXES": "1" if cfg.survival_reflexes else "0",
+                "BOT_COMPANION_MODE": str(cfg.companion_mode or "follow"),
                 "BOT_SKIN_VARIANT": str(cfg.skin_variant or "mint_3d"),
                 "BOT_CPM_EMOTES": "1" if cfg.cpm_emotes_enabled else "0",
             })
@@ -180,16 +256,23 @@ class BotBridge:
                 self._last_event_id = 0
 
             def _drain() -> None:
-                if not proc.stdout:
-                    return
-                for line in proc.stdout:
-                    s = line.strip()
-                    if s:
-                        self._log(f"[Bot] {s[:200]}")
+                try:
+                    if not proc.stdout:
+                        return
+                    for line in proc.stdout:
+                        s = line.strip()
+                        if s:
+                            self._log(f"[Bot] {s[:200]}")
+                finally:
+                    try:
+                        if proc.stdout:
+                            proc.stdout.close()
+                    except Exception:
+                        pass
 
             threading.Thread(target=_drain, name="bot-stdout", daemon=True).start()
 
-            if not wait_for_tcp("127.0.0.1", self.api_port, timeout_sec=8.0):
+            if not wait_for_tcp("127.0.0.1", self.api_port, timeout_sec=8.0, is_alive=lambda: proc.poll() is None):
                 self.last_error = "实体伙伴本地 API 启动超时"
                 self.disconnect()
                 return False, self.last_error
@@ -198,6 +281,7 @@ class BotBridge:
         finally:
             with self._lock:
                 self.starting = False
+            self._connect_lock.release()
 
     def disconnect(self) -> None:
         with self._lock:
@@ -217,7 +301,9 @@ class BotBridge:
                 except Exception:
                     pass
         self.viaproxy.stop()
-        self._cached_state = {"connected": False}
+        with self._lock:
+            self._cached_state = {"connected": False}
+            self._last_state_fetch = 0.0
 
     def push_config(self, cfg: CompanionConfig) -> None:
         if not self.is_process_running():
@@ -231,6 +317,8 @@ class BotBridge:
                 "autoTorch": cfg.bot_auto_torch,
                 "autoSleep": cfg.bot_auto_sleep,
                 "autoEat": cfg.bot_auto_eat,
+                "survivalReflexes": cfg.survival_reflexes,
+                "companionMode": cfg.companion_mode,
                 "skinVariant": cfg.skin_variant,
                 "cpmEmotesEnabled": cfg.cpm_emotes_enabled,
             },
@@ -247,7 +335,7 @@ class BotBridge:
             return self.cancel_build()
         if not self.is_process_running():
             return {"ok": False, "error": "实体伙伴未连接"}
-        code, data = self._http_json("POST", "/action", action_payload, timeout=8.0)
+        code, data = self._http_json("POST", "/action", action_payload, timeout=10.0)
         if code == 0:
             return {"ok": False, "error": data.get("error") or "连接实体伙伴失败"}
         return data
@@ -255,15 +343,16 @@ class BotBridge:
     def start_build(self, payload: dict[str, Any]) -> dict[str, Any]:
         if not self.is_process_running():
             return {"ok": False, "error": "实体伙伴尚未连接进游戏"}
-        # Save checkpoint so user can resume even after MC / app restart
-        try:
-            BUILD_CHECKPOINT_PATH.parent.mkdir(parents=True, exist_ok=True)
-            BUILD_CHECKPOINT_PATH.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
-        except Exception:
-            pass
         code, data = self._http_json("POST", "/build/start", payload, timeout=20.0)
         if code == 0:
             return {"ok": False, "error": data.get("error") or "发送蓝图到实体伙伴失败"}
+        # Save checkpoint ONLY after HTTP /build/start succeeds!
+        if code == 200 and data.get("ok"):
+            with _CHECKPOINT_LOCK:
+                try:
+                    _atomic_write_json(BUILD_CHECKPOINT_PATH, payload)
+                except Exception:
+                    pass
         return data
 
     def pause_build(self) -> dict[str, Any]:
@@ -282,101 +371,114 @@ class BotBridge:
         return data if code != 0 else {"ok": True, "message": "已清理建造记录"}
 
     def _update_checkpoint_status(self, st: dict[str, Any]) -> None:
-        if not BUILD_CHECKPOINT_PATH.exists() or not st:
+        if not st:
             return
-        try:
-            cur = json.loads(BUILD_CHECKPOINT_PATH.read_text(encoding="utf-8"))
-            if cur.get("jobId") != st.get("jobId"):
+        with _CHECKPOINT_LOCK:
+            if not BUILD_CHECKPOINT_PATH.exists():
                 return
-            if st.get("status") in ("done", "cancelled"):
-                self.clear_checkpoint()
-                return
-            cur["startIndex"] = int(st.get("currentIndex") or 0)
-            cur["placedBlocks"] = int(st.get("placedBlocks") or 0)
-            cur["skippedBlocks"] = int(st.get("skippedBlocks") or 0)
-            BUILD_CHECKPOINT_PATH.write_text(json.dumps(cur, ensure_ascii=False), encoding="utf-8")
-        except Exception:
-            pass
+            try:
+                cur = json.loads(BUILD_CHECKPOINT_PATH.read_text(encoding="utf-8"))
+                if cur.get("jobId") != st.get("jobId"):
+                    return
+                if st.get("status") in ("done", "cancelled"):
+                    BUILD_CHECKPOINT_PATH.unlink(missing_ok=True)
+                    return
+                cur["startIndex"] = int(st.get("currentIndex") or 0)
+                cur["placedBlocks"] = int(st.get("placedBlocks") or 0)
+                cur["skippedBlocks"] = int(st.get("skippedBlocks") or 0)
+                _atomic_write_json(BUILD_CHECKPOINT_PATH, cur)
+            except Exception:
+                pass
 
     @staticmethod
     def get_checkpoint_summary() -> dict[str, Any] | None:
-        if not BUILD_CHECKPOINT_PATH.exists():
-            return None
-        try:
-            cur = json.loads(BUILD_CHECKPOINT_PATH.read_text(encoding="utf-8"))
-            total = len(cur.get("blocks") or [])
-            idx = int(cur.get("startIndex") or 0)
-            if total <= 0 or idx >= total:
+        with _CHECKPOINT_LOCK:
+            if not BUILD_CHECKPOINT_PATH.exists():
                 return None
-            return {
-                "jobId": cur.get("jobId"),
-                "name": cur.get("name"),
-                "mode": cur.get("mode", "precise"),
-                "startIndex": idx,
-                "totalBlocks": total,
-                "origin": cur.get("origin"),
-                "rotation": cur.get("rotation", 0),
-            }
-        except Exception:
-            return None
+            try:
+                cur = json.loads(BUILD_CHECKPOINT_PATH.read_text(encoding="utf-8"))
+                total = len(cur.get("blocks") or [])
+                idx = int(cur.get("startIndex") or 0)
+                if total <= 0 or idx >= total:
+                    return None
+                return {
+                    "jobId": cur.get("jobId"),
+                    "name": cur.get("name"),
+                    "mode": cur.get("mode", "precise"),
+                    "startIndex": idx,
+                    "totalBlocks": total,
+                    "origin": cur.get("origin"),
+                    "rotation": cur.get("rotation", 0),
+                }
+            except Exception:
+                return None
 
     def resume_checkpoint(self) -> dict[str, Any]:
-        if not BUILD_CHECKPOINT_PATH.exists():
-            return {"ok": False, "error": "没有未完成的建造断点"}
-        try:
-            payload = json.loads(BUILD_CHECKPOINT_PATH.read_text(encoding="utf-8"))
-            return self.start_build(payload)
-        except Exception as e:
-            return {"ok": False, "error": f"读取断点失败: {e}"}
+        with _CHECKPOINT_LOCK:
+            if not BUILD_CHECKPOINT_PATH.exists():
+                return {"ok": False, "error": "没有未完成的建造断点"}
+            try:
+                payload = json.loads(BUILD_CHECKPOINT_PATH.read_text(encoding="utf-8"))
+            except Exception as e:
+                return {"ok": False, "error": f"读取断点失败: {e}"}
+        return self.start_build(payload)
 
     @staticmethod
     def clear_checkpoint() -> None:
-        try:
-            BUILD_CHECKPOINT_PATH.unlink(missing_ok=True)
-        except Exception:
-            pass
+        with _CHECKPOINT_LOCK:
+            try:
+                BUILD_CHECKPOINT_PATH.unlink(missing_ok=True)
+            except Exception:
+                pass
 
     def get_state(self, max_age_sec: float = 0.6) -> dict[str, Any]:
         now = time.monotonic()
         if not self.is_process_running():
-            return {
-                "connected": False,
-                "running": False,
-                "starting": self.starting,
-                "lastError": self.last_error,
-                "viaproxyRunning": self.viaproxy.is_running(),
-            }
-        if now - self._last_state_fetch < max_age_sec:
-            return dict(self._cached_state)
+            with self._lock:
+                return {
+                    "connected": False,
+                    "running": False,
+                    "starting": self.starting,
+                    "lastError": self.last_error,
+                    "viaproxyRunning": self.viaproxy.is_running(),
+                }
+        with self._lock:
+            if now - self._last_state_fetch < max_age_sec:
+                return dict(self._cached_state)
         code, data = self._http_json("GET", "/state", None, timeout=1.2)
         if code == 200 and isinstance(data, dict):
-            data["running"] = True
-            data["starting"] = self.starting
-            data["viaproxyRunning"] = self.viaproxy.is_running()
-            if data.get("lastError"):
-                self.last_error = str(data["lastError"])
+            with self._lock:
+                data["running"] = True
+                data["starting"] = self.starting
+                data["viaproxyRunning"] = self.viaproxy.is_running()
+                if data.get("lastError"):
+                    self.last_error = str(data["lastError"])
+                self._cached_state = data
+                self._last_state_fetch = now
             bs = data.get("buildStatus") or {}
             if bs.get("status") in ("building", "paused", "missing_materials") and bs.get("currentIndex", 0) > 0:
                 if int(bs["currentIndex"]) % 25 == 0 or bs.get("status") != "building":
                     self._update_checkpoint_status(bs)
             elif bs.get("status") in ("done", "cancelled"):
                 self.clear_checkpoint()
-            self._cached_state = data
-            self._last_state_fetch = now
             return dict(data)
-        return dict(self._cached_state)
+        with self._lock:
+            return dict(self._cached_state)
 
     def poll_events(self) -> list[dict[str, Any]]:
         if not self.is_process_running():
             return []
-        code, data = self._http_json("GET", f"/events?since={self._last_event_id}", None, timeout=1.0)
+        with self._lock:
+            since = self._last_event_id
+        code, data = self._http_json("GET", f"/events?since={since}", None, timeout=1.0)
         if code != 200:
             return []
         evs = data.get("events") or []
-        for ev in evs:
-            eid = int(ev.get("id") or 0)
-            if eid > self._last_event_id:
-                self._last_event_id = eid
+        with self._lock:
+            for ev in evs:
+                eid = int(ev.get("id") or 0)
+                if eid > self._last_event_id:
+                    self._last_event_id = eid
         return evs
 
     def format_state_for_prompt(self) -> str:
@@ -387,11 +489,17 @@ class BotBridge:
         inv_items = [f"{it['name']}x{it['count']}" for it in (st.get("inventory") or []) if it]
         mobs = [f"{m['name']}({m['dist']}m)" for m in (st.get("nearbyMobs") or [])[:5]]
         task = st.get("activeTask") or {}
+        mood = st.get("mood") or {}
+        rstats = st.get("reflex_stats") or {}
         lines = [
-            f"[BOT_STATE] 你正以实体伙伴「{st.get('username')}」的身份在 MC 26.2 世界里陪他玩！",
+            f"[BOT_STATE] 你正以实体伙伴「{st.get('username')}」的身份在 MC 26.2 世界里陪他玩！模式={st.get('mode') or st.get('companionMode') or 'follow'}",
             f"HP={st.get('hp')}/20, 饱食={st.get('food')}/20, 坐标=({pos.get('x')},{pos.get('y')},{pos.get('z')}), 维度={st.get('dimension')}",
             f"主人={st.get('ownerName') or '未知'}, 距离={st.get('ownerDist')}格, 夜晚={st.get('isNight')}, 下雨={st.get('isRaining')}, 护卫={'开' if st.get('guardEnabled') else '关'}",
         ]
+        if mood:
+            lines.append(f"[MOOD: {mood.get('mood', 'cheerful')} energy={mood.get('energy', 85)}]")
+        if rstats.get("lastReflex"):
+            lines.append(f"最近避险: {rstats.get('lastReflex')}")
         if task:
             lines.append(f"当前任务: {task.get('detail') or task.get('name')}")
         if mobs:

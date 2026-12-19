@@ -61,7 +61,12 @@ def get_foreground_mc_window() -> Tuple[int | None, str, dict | None]:
     title = _get_window_title(hwnd)
     proc = _get_process_name(hwnd)
     t_low = title.lower()
-    is_mc = ("minecraft" in t_low) or (proc == "javaw.exe" and bool(title) and "viaproxy" not in t_low)
+    is_mc = ("minecraft" in t_low) or (
+        proc == "javaw.exe"
+        and bool(title)
+        and "viaproxy" not in t_low
+        and any(k in t_low for k in ("minecraft", "fabric", "neoforge", "forge", "quilt", "26.", "1.2", "1.1"))
+    )
     if not is_mc:
         return None, title, None
 
@@ -102,16 +107,19 @@ class ScreenCapturer:
             return None, 0.0, False
 
         with mss.mss() as sct:
+            fallback_mon = sct.monitors[1] if len(sct.monitors) > 1 else sct.monitors[0]
             if rect is not None:
-                # Clamp to virtual screen to avoid mss errors on multi-monitor/edge overhang
                 virt = sct.monitors[0]
                 left = max(rect["left"], virt["left"])
                 top = max(rect["top"], virt["top"])
                 right = min(rect["left"] + rect["width"], virt["left"] + virt["width"])
                 bottom = min(rect["top"] + rect["height"], virt["top"] + virt["height"])
-                region = {"left": left, "top": top, "width": max(1, right - left), "height": max(1, bottom - top)}
+                if right > left and bottom > top:
+                    region = {"left": left, "top": top, "width": right - left, "height": bottom - top}
+                else:
+                    region = fallback_mon
             else:
-                region = sct.monitors[1]
+                region = fallback_mon
             raw = sct.grab(region)
             img = Image.frombytes("RGB", raw.size, raw.bgra, "raw", "BGRX")
 

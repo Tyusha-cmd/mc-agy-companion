@@ -1,15 +1,19 @@
-"""Persistent configuration, MC path auto-detection, model slug mapping, and NL aliases."""
+"""Persistent configuration (atomic save + validation), MC path auto-detection, model slug mapping."""
 
 from __future__ import annotations
 
 import json
 import os
+import shutil
+import tempfile
+import threading
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 CONFIG_PATH = ROOT_DIR / "config.json"
+_CONFIG_LOCK = threading.RLock()
 
 
 def detect_default_mc_instance() -> Path:
@@ -39,7 +43,6 @@ def detect_default_mc_log_path() -> str:
     return str(detect_default_mc_instance() / "logs" / "latest.log")
 
 
-# Exact base model prefixes verified from `agy models` (agy 1.6.1)
 MODEL_ALIASES: dict[str, str] = {
     "helium": "gemini-helium",
     "gemini-helium": "gemini-helium",
@@ -143,6 +146,20 @@ SKIN_VARIANTS: dict[str, str] = {
     "vanilla_2d": "原版 2D 皮肤",
 }
 
+COMPANION_MODES: dict[str, str] = {
+    "follow": "陪玩跟随",
+    "base_keeper": "基地管家",
+    "miner": "矿洞搭子",
+    "builder": "建筑助手",
+    "guard": "护卫模式",
+}
+
+VOICE_SFX_MODES: dict[str, str] = {
+    "edge_tts": "Edge-TTS 语音",
+    "animalese": "森语气泡音效",
+    "silent": "纯字幕静音",
+}
+
 
 def default_fallback_providers() -> dict[str, dict[str, Any]]:
     return {
@@ -190,15 +207,22 @@ def _merge_fallback_providers(raw: Any) -> dict[str, dict[str, Any]]:
     return merged
 
 
+def clamp_port(val: Any, default: int) -> int:
+    try:
+        p = int(val)
+        return p if 1 <= p <= 65535 else default
+    except Exception:
+        return default
+
+
 def resolve_model_slug(base_model: str, effort: str) -> str:
-    """Resolve (base_model, effort) into exact `agy models` slug (e.g. gemini-helium-medium)."""
-    canonical = MODEL_ALIASES.get(base_model.lower().strip(), base_model.strip())
+    canonical = MODEL_ALIASES.get(str(base_model).lower().strip(), str(base_model).strip())
     for suf in ("-xhigh", "-high", "-medium", "-low"):
         if canonical.endswith(suf):
             canonical = canonical[: -len(suf)]
             break
     allowed = SUPPORTED_EFFORTS.get(canonical, ("low", "medium", "high"))
-    eff = effort.lower().strip()
+    eff = str(effort).lower().strip()
     if eff not in allowed:
         eff = "high" if eff == "xhigh" and "high" in allowed else "medium"
     return f"{canonical}-{eff}"
@@ -214,19 +238,21 @@ class CompanionConfig:
     effort: str = "medium"
     persona: str = "lively"
     voice: str = "zh-CN-XiaoyiNeural"
+    voice_sfx_mode: str = "edge_tts"  # "edge_tts" | "animalese" | "silent"
     tts_rate: str = "+8%"
     chat_prefix: str = ""
     only_capture_when_mc_foreground: bool = True
     mc_log_path: str = ""
     use_json_schema: bool = False
-    # v2.0: Smart vision & 0ms local event chatter
     vision_mode: str = "smart"  # "smart" | "always" | "off"
     local_event_chatter: bool = True
-    # v2.0: Desktop Control Panel & HUD
     panel_port: int = 8780
     open_panel_on_start: bool = True
     hud_enabled: bool = True
-    # v2.0: In-game MC 26.2 Bot & ViaProxy bridge (zero extra items)
+    # v4.0: Companion mode & tactical survival reflexes
+    companion_mode: str = "follow"  # "follow" | "base_keeper" | "miner" | "builder" | "guard"
+    survival_reflexes: bool = True
+    # In-game MC 26.2 Bot & ViaProxy bridge (zero extra items)
     bot_enabled: bool = False
     bot_host: str = "127.0.0.1"
     bot_port: int = 25565
@@ -241,24 +267,19 @@ class CompanionConfig:
     bot_auto_sleep: bool = True
     bot_auto_eat: bool = True
     bot_chat_reply: bool = True
-    # v2.0: CPM 3D skin & emote sync
     skin_variant: str = "mint_3d"  # "mint_3d" | "starry_3d" | "vanilla_2d"
     cpm_emotes_enabled: bool = True
-    # v3.0: Blueprint & schematic builder
     build_mode: str = "precise"  # "precise" | "survival"
     build_consume_materials: bool = True
     build_step_delay_ms: int = 120
-    # v2.0: Optional fallback API chain (only when AGY CLI fails / hits quota)
     fallback_enabled: bool = False
     fallback_order: list[str] = field(default_factory=lambda: ["deepseek", "glm", "gemini", "custom"])
     fallback_providers: dict[str, dict[str, Any]] = field(default_factory=default_fallback_providers)
 
 
 def resolve_mc_instance_from_config(cfg: CompanionConfig) -> Path:
-    """Derive MC instance root from cfg.mc_log_path if valid, else auto-detect."""
     if cfg.mc_log_path:
         p = Path(cfg.mc_log_path)
-        # .../Instances/<Name>/logs/latest.log
         if p.parent.name.lower() == "logs" and p.parent.parent.exists():
             return p.parent.parent
     return detect_default_mc_instance()
@@ -274,7 +295,6 @@ def mask_secret(val: str) -> str:
 
 
 def config_to_public_dict(cfg: CompanionConfig) -> dict[str, Any]:
-    """Serialize config with API keys masked for browser control panel."""
     data = asdict(cfg)
     providers = {}
     for k, v in (data.get("fallback_providers") or {}).items():
@@ -288,53 +308,126 @@ def config_to_public_dict(cfg: CompanionConfig) -> dict[str, Any]:
     return data
 
 
-def load_config() -> CompanionConfig:
-    if not CONFIG_PATH.exists():
-        cfg = CompanionConfig(mc_log_path=detect_default_mc_log_path())
-        save_config(cfg)
-        return cfg
+def _validate_merged_dict(merged: dict[str, Any]) -> dict[str, Any]:
+    if not str(merged.get("mc_log_path") or "").strip():
+        merged["mc_log_path"] = detect_default_mc_log_path()
+
+    m = str(merged.get("model") or "gemini-helium")
+    for suf in ("-xhigh", "-high", "-medium", "-low"):
+        if m.endswith(suf):
+            m = m[: -len(suf)]
+            break
+    canonical_model = MODEL_ALIASES.get(m.lower().strip(), m.strip())
+    if canonical_model not in MODEL_LABELS:
+        canonical_model = "gemini-helium"
+    merged["model"] = canonical_model
+
+    allowed_efforts = SUPPORTED_EFFORTS.get(canonical_model, ("low", "medium", "high"))
+    eff = str(merged.get("effort") or "medium").lower().strip()
+    if eff not in allowed_efforts:
+        eff = "high" if eff == "xhigh" and "high" in allowed_efforts else "medium"
+    merged["effort"] = eff
+
+    persona = str(merged.get("persona") or "lively").lower().strip()
+    merged["persona"] = persona if persona in PERSONA_LABELS else "lively"
+
+    v_sfx = str(merged.get("voice_sfx_mode") or "edge_tts").lower().strip()
+    merged["voice_sfx_mode"] = v_sfx if v_sfx in VOICE_SFX_MODES else "edge_tts"
+
+    cm = str(merged.get("companion_mode") or "follow").lower().strip()
+    merged["companion_mode"] = cm if cm in COMPANION_MODES else "follow"
+
+    merged["survival_reflexes"] = bool(merged.get("survival_reflexes", True))
+
     try:
-        raw = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
-        defaults = asdict(CompanionConfig())
-        merged = {k: raw.get(k, v) for k, v in defaults.items()}
-        if not str(merged.get("mc_log_path") or "").strip():
-            merged["mc_log_path"] = detect_default_mc_log_path()
-        m = str(merged["model"])
-        for suf in ("-xhigh", "-high", "-medium", "-low"):
-            if m.endswith(suf):
-                m = m[: -len(suf)]
-                break
-        merged["model"] = MODEL_ALIASES.get(m.lower(), m)
-        if str(merged.get("vision_mode") or "").lower() not in VISION_MODES:
-            merged["vision_mode"] = "smart"
-        else:
-            merged["vision_mode"] = str(merged["vision_mode"]).lower()
-        if str(merged.get("skin_variant") or "") not in SKIN_VARIANTS:
-            merged["skin_variant"] = "mint_3d"
-        if str(merged.get("build_mode") or "").lower() not in ("precise", "survival"):
-            merged["build_mode"] = "precise"
-        else:
-            merged["build_mode"] = str(merged["build_mode"]).lower()
-        try:
-            merged["build_step_delay_ms"] = max(40, min(600, int(merged.get("build_step_delay_ms", 120))))
-        except Exception:
-            merged["build_step_delay_ms"] = 120
-        if str(merged.get("bot_bridge_mode") or "").lower() not in ("viaproxy", "direct"):
-            merged["bot_bridge_mode"] = "viaproxy"
-        else:
-            merged["bot_bridge_mode"] = str(merged["bot_bridge_mode"]).lower()
-        if not isinstance(merged.get("fallback_order"), list) or not merged["fallback_order"]:
-            merged["fallback_order"] = ["deepseek", "glm", "gemini", "custom"]
-        merged["fallback_providers"] = _merge_fallback_providers(merged.get("fallback_providers"))
-        return CompanionConfig(**merged)
+        merged["proactive_interval_sec"] = max(15, min(300, int(merged.get("proactive_interval_sec", 20))))
     except Exception:
-        cfg = CompanionConfig(mc_log_path=detect_default_mc_log_path())
-        save_config(cfg)
-        return cfg
+        merged["proactive_interval_sec"] = 20
+    try:
+        diff = float(merged.get("proactive_diff_threshold", 0.06))
+        merged["proactive_diff_threshold"] = max(0.01, min(0.5, diff))
+    except Exception:
+        merged["proactive_diff_threshold"] = 0.06
+
+    merged["panel_port"] = clamp_port(merged.get("panel_port"), 8780)
+    merged["bot_port"] = clamp_port(merged.get("bot_port"), 25565)
+    merged["bot_api_port"] = clamp_port(merged.get("bot_api_port"), 8781)
+    merged["bot_bridge_port"] = clamp_port(merged.get("bot_bridge_port"), 25566)
+
+    vm = str(merged.get("vision_mode") or "smart").lower().strip()
+    merged["vision_mode"] = vm if vm in VISION_MODES else "smart"
+
+    sv = str(merged.get("skin_variant") or "mint_3d").strip()
+    merged["skin_variant"] = sv if sv in SKIN_VARIANTS else "mint_3d"
+
+    bm = str(merged.get("build_mode") or "precise").lower().strip()
+    merged["build_mode"] = bm if bm in ("precise", "survival") else "precise"
+
+    try:
+        merged["build_step_delay_ms"] = max(40, min(600, int(merged.get("build_step_delay_ms", 120))))
+    except Exception:
+        merged["build_step_delay_ms"] = 120
+
+    br = str(merged.get("bot_bridge_mode") or "viaproxy").lower().strip()
+    merged["bot_bridge_mode"] = br if br in ("viaproxy", "direct") else "viaproxy"
+
+    if not isinstance(merged.get("fallback_order"), list) or not merged["fallback_order"]:
+        merged["fallback_order"] = ["deepseek", "glm", "gemini", "custom"]
+    else:
+        merged["fallback_order"] = [str(x) for x in merged["fallback_order"] if isinstance(x, str)]
+    merged["fallback_providers"] = _merge_fallback_providers(merged.get("fallback_providers"))
+    return merged
 
 
-def save_config(cfg: CompanionConfig) -> None:
-    CONFIG_PATH.write_text(
-        json.dumps(asdict(cfg), ensure_ascii=False, indent=2),
-        encoding="utf-8",
-    )
+def load_config(path: Path | None = None) -> CompanionConfig:
+    target = Path(path) if path is not None else CONFIG_PATH
+    with _CONFIG_LOCK:
+        if not target.exists():
+            cfg = CompanionConfig(mc_log_path=detect_default_mc_log_path())
+            save_config(cfg, path=target)
+            return cfg
+        try:
+            raw = json.loads(target.read_text(encoding="utf-8"))
+            if not isinstance(raw, dict):
+                raise ValueError("config JSON must be an object")
+            defaults = asdict(CompanionConfig())
+            merged = {k: raw.get(k, v) for k, v in defaults.items()}
+            merged = _validate_merged_dict(merged)
+            return CompanionConfig(**merged)
+        except Exception:
+            # Preserve unreadable/corrupt file as .corrupt.bak before writing defaults
+            try:
+                if target.exists():
+                    shutil.copy2(target, target.with_suffix(".corrupt.bak"))
+            except Exception:
+                pass
+            cfg = CompanionConfig(mc_log_path=detect_default_mc_log_path())
+            save_config(cfg, path=target)
+            return cfg
+
+
+def save_config(cfg: CompanionConfig, path: Path | None = None) -> None:
+    target = Path(path) if path is not None else CONFIG_PATH
+    with _CONFIG_LOCK:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        # Validate before saving so invalid in-memory states don't persist
+        validated = _validate_merged_dict(asdict(cfg))
+        payload = json.dumps(validated, ensure_ascii=False, indent=2)
+        if target.exists():
+            try:
+                shutil.copy2(target, target.with_suffix(".bak"))
+            except Exception:
+                pass
+        fd, tmp_name = tempfile.mkstemp(prefix=".cfg_", suffix=".tmp", dir=str(target.parent))
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(payload)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp_name, target)
+        finally:
+            if os.path.exists(tmp_name):
+                try:
+                    os.unlink(tmp_name)
+                except OSError:
+                    pass

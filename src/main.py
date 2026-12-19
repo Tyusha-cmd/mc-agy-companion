@@ -1,7 +1,8 @@
-"""Main coordinator for MC 26.2 AGY Companion v2.0 (Control Panel + Smart Vision + In-Game Bot + CPM 3D)."""
+"""Main coordinator for MC 26.2 AGY Companion v4.0 (Atelier HUD + Reflex Bot + Memory + Craft Planner)."""
 
 from __future__ import annotations
 
+import base64
 import ctypes
 import json
 import logging
@@ -31,27 +32,34 @@ from blueprint_presets import get_preset, list_presets
 from bot_bridge import BotBridge, match_fast_bot_command
 from capture import ScreenCapturer
 from config import (
-    CompanionConfig,
+    COMPANION_MODES,
     CONFIG_PATH,
+    CompanionConfig,
     EFFORT_LABELS,
     MODEL_ALIASES,
     MODEL_LABELS,
     PERSONA_LABELS,
     SKIN_VARIANTS,
+    SUPPORTED_EFFORTS,
     VISION_MODE_ALIASES,
     VOICE_ALIASES,
     VOICE_LABELS,
+    VOICE_SFX_MODES,
+    clamp_port,
     config_to_public_dict,
     load_config,
     resolve_mc_instance_from_config,
     save_config,
 )
+from craft_planner import item_zh, plan_craft, strip_ns as craft_strip_ns
 from fallback_brain import FallbackBrain, parse_full_envelope
 from hotkeys import HotkeyManager
 from hud import CompanionHUD
 from log_watcher import LogWatcher
-from nl_architect import compile_ops_spec, generate_and_save_blueprint
+from memory_store import MemoryStore
+from nl_architect import generate_and_save_blueprint
 from panel_server import PanelServer, launch_panel_window
+from plan_runner import PlanRunner
 from schematic_parser import (
     RUNTIME_SCHEMATICS_DIR,
     get_layer_slice,
@@ -95,10 +103,67 @@ RESPONSE_SCHEMA = {
         },
         "bot_action": {"type": "object"},
         "emote": {"type": "string"},
+        "memory_add": {"type": "array"},
     },
     "required": ["reply", "control"],
     "additionalProperties": False,
 }
+
+
+def compute_material_diff(
+    materials: list[dict[str, Any]],
+    bot_inv: list[dict[str, Any] | None] | None,
+    chest_totals: dict[str, int] | None,
+) -> list[dict[str, Any]]:
+    """Compute material diff comparing blueprint BOM against bot inventory + shared chest totals."""
+    inv_map: dict[str, int] = {}
+    for it in (bot_inv or []):
+        if not isinstance(it, dict):
+            continue
+        iid = craft_strip_ns(str(it.get("name") or it.get("id") or ""))
+        try:
+            cnt = int(it.get("count") or 0)
+        except Exception:
+            continue
+        if iid and cnt > 0:
+            inv_map[iid] = inv_map.get(iid, 0) + cnt
+
+    chest_map: dict[str, int] = {}
+    for k, v in (chest_totals or {}).items():
+        iid = craft_strip_ns(str(k))
+        try:
+            cnt = int(v)
+        except Exception:
+            continue
+        if iid and cnt > 0:
+            chest_map[iid] = chest_map.get(iid, 0) + cnt
+
+    out: list[dict[str, Any]] = []
+    for m in (materials or []):
+        if not isinstance(m, dict):
+            continue
+        iid = craft_strip_ns(str(m.get("id") or ""))
+        if not iid:
+            continue
+        need = max(0, int(m.get("count") or 0))
+        have_bot = inv_map.get(iid, 0)
+        have_chest = chest_map.get(iid, 0)
+        total = have_bot + have_chest
+        if total >= need:
+            status = "ok"
+        elif total > 0:
+            status = "partial"
+        else:
+            status = "missing"
+        out.append({
+            "id": iid,
+            "zh": str(m.get("zh") or item_zh(iid)),
+            "need": need,
+            "have_bot": have_bot,
+            "have_chest": have_chest,
+            "status": status,
+        })
+    return out
 
 
 def _setup_logging() -> logging.Logger:
@@ -142,7 +207,6 @@ def detect_cpm_mod(cfg: CompanionConfig) -> tuple[bool, str]:
 
 
 def read_save_summary_fast(cfg: CompanionConfig) -> dict[str, Any]:
-    """Read-only compact JSON summary from tools/mc_save_info.py."""
     script = ROOT_DIR / "tools" / "mc_save_info.py"
     if not script.exists():
         return {}
@@ -182,7 +246,7 @@ def read_save_summary_fast(cfg: CompanionConfig) -> dict[str, Any]:
 
 @dataclass
 class TurnRequest:
-    source: str  # "voice" | "chat" | "panel" | "proactive" | "look_now" | "death" | "advancement"
+    source: str
     text: str
     emotion: str = ""
     force_capture: bool = False
@@ -196,6 +260,8 @@ class CompanionApp:
         self.busy = False
         self.phase = "muted"
         self._stop_event = threading.Event()
+        self._shutdown_lock = threading.Lock()
+        self._did_shutdown = False
         self._turn_q: queue.Queue[TurnRequest] = queue.Queue()
         self._last_interaction = time.monotonic()
         self._last_proactive = time.monotonic()
@@ -204,9 +270,17 @@ class CompanionApp:
         self._chat_history: deque[dict[str, Any]] = deque(maxlen=80)
         self._save_summary_cache: dict[str, Any] = {}
         self._save_summary_at: float = 0.0
+        self._save_summary_refreshing = False
         self._system_prompt = AGENTS_MD_PATH.read_text(encoding="utf-8", errors="replace") if AGENTS_MD_PATH.exists() else ""
 
+        self._bp_lock = threading.Lock()
         self._bp_cache: dict[tuple[str, str, int], dict[str, Any]] = {}
+        self._speak_guard_lock = threading.Lock()
+        self._speak_thread_active = False
+
+        self.memory = MemoryStore()
+        self.plan_runner = PlanRunner()
+
         self.hud = CompanionHUD()
         self.tts = TTSPlayer()
         self.capturer = ScreenCapturer(SCREEN_PATH, max_dim=1280)
@@ -247,6 +321,8 @@ class CompanionApp:
                 "get_logs": self._panel_get_logs,
                 "update_config": self._panel_update_config,
                 "command": self._panel_command,
+                "memory": self._panel_memory,
+                "waypoints": self._panel_waypoints,
                 "bot_connect": self._panel_bot_connect,
                 "bot_disconnect": self._panel_bot_disconnect,
                 "bot_action": self._panel_bot_action,
@@ -257,6 +333,7 @@ class CompanionApp:
                 "list_schematics": self._panel_list_schematics,
                 "schematic_inspect": self._panel_schematic_inspect,
                 "schematic_layer": self._panel_schematic_layer,
+                "schematic_material_diff": self._panel_schematic_material_diff,
                 "schematic_upload": self._panel_schematic_upload,
                 "schematic_generate": self._panel_schematic_generate,
                 "build_start": self._panel_build_start,
@@ -313,8 +390,14 @@ class CompanionApp:
             "time": datetime.now().strftime("%H:%M:%S"),
         })
 
+    def _current_mood(self) -> str:
+        st = self.bot_bridge.get_state(max_age_sec=1.5)
+        mood_obj = st.get("mood")
+        if isinstance(mood_obj, dict) and mood_obj.get("mood"):
+            return str(mood_obj["mood"])
+        return "cheerful"
+
     def _should_capture_screen(self, req: TurnRequest) -> bool:
-        """Smart Vision Mode: auto-skip screenshots when bot is connected unless explicitly asked."""
         if req.force_capture:
             return True
         if req.text and any(kw in req.text for kw in SCREEN_KEYWORDS):
@@ -364,7 +447,8 @@ class CompanionApp:
         self.logger.info(f"TOAST: {text}")
         if self.cfg.hud_enabled:
             self.hud.show_toast(text, duration_ms=2600, border_color=color)
-        self.tts.play_chime(chime)
+        if self.cfg.voice_sfx_mode != "silent":
+            self.tts.play_chime(chime)
         self._refresh_status()
 
     # ---------- User actions / hotkeys ----------
@@ -388,6 +472,10 @@ class CompanionApp:
         if not ok:
             self._notify(f"⚠ 连接失败：{msg[:48]}", chime="error", color="#EF4444")
         else:
+            # Push saved waypoints once bot API is listening
+            wps = self.memory.list_waypoints()
+            if wps:
+                threading.Timer(2.0, lambda: self.bot_bridge.send_action({"action": "sync_waypoints", "waypoints": wps})).start()
             self._refresh_status()
         return ok, msg
 
@@ -396,7 +484,7 @@ class CompanionApp:
             return
         freq_str = f"{self.cfg.proactive_interval_sec}s" if self.cfg.proactive_enabled else "已关"
         rows = [
-            ("Alt+P", "打开独立毛玻璃控制台（3D 皮肤 · 背包 · 联机桥接 · 备用API）", "#A78BFA"),
+            ("Alt+P", "打开星雾薄荷控制台（3D 皮肤 · 传送点 · 记忆 · 蓝图差量）", "#A78BFA"),
             ("Alt+V", "开启 / 暂停持续语音聊天（按一次一直聊，再按静音）", "#34D399"),
             ("Alt+X", f"开启 / 关闭主动看屏（当前 {freq_str} · 联机实体后自动省流停看屏）", "#FBBF24"),
             ("Alt+C", "立刻看一眼屏幕 / 打断当前 AI 语音播报", "#38BDF8"),
@@ -404,7 +492,7 @@ class CompanionApp:
         badge = "默认静音" if not self.listening else "正在收音"
         hint = f"{max(1, round(duration_ms / 1000))}秒后自动隐藏" if duration_ms > 0 else ""
         self.hud.show_guide(
-            title="晓伊 · MC 26.2 陪玩 v2.0 已就绪",
+            title="晓伊 · MC 26.2 陪玩 v4.0 已就绪",
             badge=badge,
             hint=hint,
             rows=rows,
@@ -446,8 +534,11 @@ class CompanionApp:
         new_effort = self.cfg.effort
         if model_key:
             new_model = MODEL_ALIASES.get(model_key.lower().strip(), model_key)
+        allowed = SUPPORTED_EFFORTS.get(new_model, ("low", "medium", "high"))
         if effort_key and effort_key.lower().strip() in ("low", "medium", "high", "xhigh"):
             new_effort = effort_key.lower().strip()
+        if new_effort not in allowed:
+            new_effort = "high" if new_effort == "xhigh" and "high" in allowed else "medium"
         if new_model == self.cfg.model and new_effort == self.cfg.effort:
             return
         self.cfg.model = new_model
@@ -468,7 +559,7 @@ class CompanionApp:
     def _reset_session(self) -> None:
         self.brain.reset_conversation()
         self._chat_history.clear()
-        self._notify("🔄 已重置对话记忆（新会话）", chime="change", color="#F59E0B")
+        self._notify("🔄 已重置对话记忆（新会话；长期便签与传送点保留）", chime="change", color="#F59E0B")
 
     def _on_barge_in(self) -> None:
         if self.tts.is_speaking:
@@ -480,17 +571,40 @@ class CompanionApp:
         self.logger.info(f"STT [{emotion}]: {text}")
         self._enqueue_user_text("voice", text, emotion=emotion)
 
+    def _speak_async_if_idle(self, reply: str, engine: str = "", send_to_mc: bool = False) -> None:
+        if not reply:
+            return
+        with self._speak_guard_lock:
+            if self._speak_thread_active or self.tts.is_speaking:
+                return
+            self._speak_thread_active = True
+
+        def _runner() -> None:
+            try:
+                self._speak_and_display(reply, engine=engine, send_to_mc=send_to_mc)
+            finally:
+                with self._speak_guard_lock:
+                    self._speak_thread_active = False
+
+        threading.Thread(target=_runner, name="mc-tts-fast", daemon=True).start()
+
     def _enqueue_user_text(self, source: str, text: str, emotion: str = "") -> None:
         self._last_interaction = time.monotonic()
         self._record_chat("user", text, speaker="你", meta=source)
-        # 0ms fast bot command routing (saves latency & AGY quota!)
-        if self.bot_bridge.is_connected():
-            fast = match_fast_bot_command(text)
-            if fast is not None:
-                action_payload, ack = fast
-                out = self.bot_bridge.send_action(action_payload)
+        fast = match_fast_bot_command(text)
+        if fast is not None:
+            action_payload, ack = fast
+            if action_payload.get("action") == "set_voice_sfx":
+                mode = str(action_payload.get("mode") or "animalese")
+                if mode in VOICE_SFX_MODES:
+                    self.cfg.voice_sfx_mode = mode
+                    save_config(self.cfg)
+                self._speak_async_if_idle(ack, engine="0ms本地指令", send_to_mc=False)
+                return
+            if self.bot_bridge.is_connected():
+                out = self._panel_bot_action(action_payload)
                 reply = ack if out.get("ok") else (out.get("error") or ack)
-                self._speak_and_display(reply, engine="0ms本地指令", send_to_mc=False)
+                self._speak_async_if_idle(reply, engine="0ms本地指令", send_to_mc=False)
                 return
         self._turn_q.put(TurnRequest(source=source, text=text, emotion=emotion, force_capture=False))
 
@@ -502,7 +616,9 @@ class CompanionApp:
         self._last_interaction = time.monotonic()
         self._record_chat("assistant", reply, speaker="晓伊", meta=engine)
         if send_to_mc and self.cfg.bot_chat_reply and self.bot_bridge.is_connected():
-            self.bot_bridge.send_action({"action": "chat", "message": reply})
+            safe_msg = reply.strip()
+            if safe_msg and not safe_msg.startswith("/"):
+                self.bot_bridge.send_action({"action": "chat", "message": safe_msg})
         self._refresh_status("speaking")
         badge = self._speaker_badge()
         if self.cfg.hud_enabled:
@@ -511,6 +627,9 @@ class CompanionApp:
             reply,
             voice=self.cfg.voice,
             rate=self.cfg.tts_rate,
+            mode=self.cfg.voice_sfx_mode,
+            persona=self.cfg.persona,
+            mood=self._current_mood(),
             on_end=(lambda: self.hud.show_subtitle(reply, speaker=badge, accent="#34D399", hint="", duration_ms=4200)) if self.cfg.hud_enabled else None,
         )
 
@@ -549,6 +668,9 @@ class CompanionApp:
             new_model = MODEL_ALIASES.get(model_req.lower().strip(), self.cfg.model)
         if isinstance(effort_req, str) and effort_req.lower().strip() in ("low", "medium", "high", "xhigh"):
             new_effort = effort_req.lower().strip()
+        allowed = SUPPORTED_EFFORTS.get(new_model, ("low", "medium", "high"))
+        if new_effort not in allowed:
+            new_effort = "high" if new_effort == "xhigh" and "high" in allowed else "medium"
         if new_model != self.cfg.model or new_effort != self.cfg.effort:
             self.cfg.model = new_model
             self.cfg.effort = new_effort
@@ -578,10 +700,13 @@ class CompanionApp:
     def _build_prompt(self, req: TurnRequest, img_path: Path | None, recent_logs: list[str], bot_ctx: str) -> str:
         parts = [
             f"[PERSONA: {self.cfg.persona}]",
-            f"[STATE: model={self._model_short()}({self.cfg.effort}), vision={self.cfg.vision_mode}, proactive={'on' if self.cfg.proactive_enabled else 'off'}({self.cfg.proactive_interval_sec}s), voice={VOICE_LABELS.get(self.cfg.voice, self.cfg.voice)}]",
+            f"[STATE: model={self._model_short()}({self.cfg.effort}), vision={self.cfg.vision_mode}, proactive={'on' if self.cfg.proactive_enabled else 'off'}({self.cfg.proactive_interval_sec}s), voice={VOICE_LABELS.get(self.cfg.voice, self.cfg.voice)}, sfx={self.cfg.voice_sfx_mode}]",
         ]
         if bot_ctx:
             parts.append(bot_ctx)
+        mem_block = self.memory.format_for_prompt(query=req.text, max_notes=8)
+        if mem_block:
+            parts.append(mem_block)
         if img_path is not None:
             parts.append("[SCREENSHOT: runtime/latest_screen.jpg]")
         if req.emotion:
@@ -635,9 +760,9 @@ class CompanionApp:
                 reply, ctrl, meta = self.brain.ask(prompt)
                 bot_action: dict[str, Any] = {}
                 emote = ""
+                memory_add: list[Any] = []
                 engine_label = f"AGY {self._model_short()}"
 
-                # Parse extended envelope (bot_action + emote) from AGY raw_response / structured_output
                 if meta.get("status") == "SUCCESS":
                     so = meta.get("structured_output")
                     if isinstance(so, dict):
@@ -645,6 +770,8 @@ class CompanionApp:
                             bot_action = so["bot_action"]
                         if isinstance(so.get("emote"), str):
                             emote = so["emote"].strip().lower()
+                        if isinstance(so.get("memory_add"), list):
+                            memory_add = so["memory_add"]
                     elif meta.get("raw_response"):
                         r2, c2, ba2, em2 = parse_full_envelope(str(meta["raw_response"]))
                         if r2 and not reply:
@@ -681,6 +808,13 @@ class CompanionApp:
                 self.logger.info(f"TURN END engine={engine_label} meta={meta.get('status')} ctrl={ctrl} bot_action={bot_action} emote={emote}")
                 self._apply_control(ctrl)
 
+                for m_item in memory_add[:4]:
+                    if isinstance(m_item, dict) and str(m_item.get("text") or "").strip():
+                        try:
+                            self.memory.add_note(str(m_item["text"]), tag=str(m_item.get("tag") or "记忆"))
+                        except Exception:
+                            pass
+
                 if bot_action and self.bot_bridge.is_connected():
                     b_act = str(bot_action.get("action") or "").lower()
                     if b_act == "build_preset":
@@ -690,7 +824,7 @@ class CompanionApp:
                     elif b_act == "build_custom":
                         threading.Thread(target=self._nl_build_custom, args=(str(bot_action.get("description") or bot_action.get("target") or ""),), daemon=True).start()
                     else:
-                        self.bot_bridge.send_action(bot_action)
+                        self._panel_bot_action(bot_action)
                 if emote and self.bot_bridge.is_connected() and self.cfg.cpm_emotes_enabled:
                     self.bot_bridge.send_action({"action": "emote", "target": emote})
 
@@ -708,6 +842,7 @@ class CompanionApp:
                 self._refresh_status()
 
     def _watcher_loop(self) -> None:
+        last_chest_sync = 0.0
         while not self._stop_event.is_set():
             time.sleep(0.6)
             try:
@@ -720,7 +855,7 @@ class CompanionApp:
                             self.cfg.bot_port = new_port
                             save_config(self.cfg)
                         self._notify(f"🌐 检测到局域网已开放（端口 {new_port}），点控制台可一键进游戏！", chime="ping", color="#34D399")
-                    elif ev.kind == "player_joined" and not self.cfg.bot_owner and ev.text != self.cfg.bot_username:
+                    elif ev.kind == "player_joined" and not self.cfg.bot_owner and ev.text.lower() != (self.cfg.bot_username or "").lower():
                         self.cfg.bot_owner = ev.text
                         save_config(self.cfg)
                     elif ev.kind == "chat":
@@ -728,33 +863,67 @@ class CompanionApp:
                     elif ev.kind in ("death", "advancement") and self.cfg.proactive_enabled:
                         self._turn_q.put(TurnRequest(source=ev.kind, text=ev.text, force_capture=False))
 
-                # Poll Mineflayer bot events for 0ms local chatter + build/permission alerts (zero LLM burn!)
+                # Auto-sync scannedChests from bot into persistent MemoryStore
                 if self.bot_bridge.is_process_running():
+                    now = time.monotonic()
+                    if now - last_chest_sync > 4.0:
+                        last_chest_sync = now
+                        bst = self.bot_bridge.get_state(max_age_sec=1.0)
+                        chests = bst.get("scannedChests") or []
+                        if chests:
+                            self.memory.sync_from_bot_chests(chests)
+
                     for bev in self.bot_bridge.poll_events():
                         kind = str(bev.get("kind") or "")
                         txt = str(bev.get("text") or "")
                         now = time.monotonic()
-                        if kind in ("permission_warn", "build_missing", "build_error"):
-                            self._notify(f"⚠ {txt}", chime="error", color="#F59E0B")
-                            if txt and not self.tts.is_speaking:
-                                threading.Thread(target=self._speak_and_display, args=(txt, "系统提醒", False), daemon=True).start()
-                        elif kind in ("build_done", "build_milestone"):
-                            self._notify(f"🏗 {txt}", chime="change", color="#34D399")
-                            if txt and not self.tts.is_speaking:
-                                threading.Thread(target=self._speak_and_display, args=(txt, "建造汇报", False), daemon=True).start()
-                        elif self.cfg.local_event_chatter and kind in ("rain_start", "night_fall", "low_hp", "spawned", "bot_death") and (now - self._last_local_chatter > 18.0):
-                            self._last_local_chatter = now
-                            if txt and not self.tts.is_speaking:
-                                threading.Thread(target=self._speak_and_display, args=(txt, "0ms本地事件", False), daemon=True).start()
+                        if kind == "waypoint_set" and isinstance(bev.get("waypoint"), dict):
+                            wp = bev["waypoint"]
+                            self.memory.set_waypoint(
+                                wp.get("name", "home"),
+                                wp.get("x", 0), wp.get("y", 0), wp.get("z", 0),
+                                wp.get("dimension", "minecraft:overworld"),
+                                tag=wp.get("tag", "基地"),
+                            )
+                        if kind == "bot_death" and isinstance(bev.get("waypoint"), dict):
+                            wp = bev["waypoint"]
+                            self.memory.set_waypoint(
+                                "last_death",
+                                wp.get("x", 0), wp.get("y", 0), wp.get("z", 0),
+                                wp.get("dimension", "minecraft:overworld"),
+                                tag="阵亡点",
+                            )
+                            self.memory.add_note(
+                                f"阵亡于 ({int(round(wp.get('x',0)))},{int(round(wp.get('y',0)))},{int(round(wp.get('z',0)))})",
+                                tag="阵亡", importance=4,
+                            )
+                        if kind == "build_done" and txt:
+                            self.memory.add_note(txt, tag="建造", importance=3)
 
-                # Proactive check timer
+                        if kind in ("permission_warn", "build_missing", "build_error", "plan_failed"):
+                            self._notify(f"⚠ {txt}", chime="error", color="#F59E0B")
+                            self._speak_async_if_idle(txt, engine="系统提醒", send_to_mc=False)
+                        elif kind in ("build_done", "build_milestone", "task_done"):
+                            chime = "build_done" if kind == "build_done" else "happy"
+                            self._notify(f"🏗 {txt}", chime=chime, color="#34D399")
+                            self._speak_async_if_idle(txt, engine="建造汇报", send_to_mc=False)
+                        elif kind == "creeper_dodge":
+                            self._notify(f"💥 {txt}", chime="creeper", color="#EF4444")
+                        elif kind in ("lava_escape", "retreat", "nether_warn", "stuck_alert"):
+                            self._notify(f"⚠ {txt}", chime="low_hp", color="#F59E0B")
+                        elif self.cfg.local_event_chatter and kind in ("rain_start", "night_fall", "low_hp", "spawned", "bot_death", "inv_full") and (now - self._last_local_chatter > 18.0):
+                            self._last_local_chatter = now
+                            chime = "low_hp" if kind == "low_hp" else "ping"
+                            self._speak_async_if_idle(txt, engine="0ms本地事件", send_to_mc=False)
+                            if kind == "low_hp" and self.cfg.voice_sfx_mode != "silent":
+                                self.tts.play_chime(chime)
+
                 if self.cfg.proactive_enabled and not self.busy and self._turn_q.empty() and not self.tts.is_speaking:
                     now = time.monotonic()
                     interval = max(15, self.cfg.proactive_interval_sec)
                     if (now - self._last_proactive >= interval) and (now - self._last_interaction >= min(interval, 15)):
                         bot_on = self.bot_bridge.is_connected()
                         if bot_on and self.cfg.vision_mode == "smart":
-                            # Smart mode: don't burn periodic AGY vision turns while playing together!
                             self._last_proactive = now
                         elif not self.cfg.only_capture_when_mc_foreground or self.capturer.is_mc_foreground():
                             self._last_proactive = now
@@ -762,17 +931,45 @@ class CompanionApp:
             except Exception as e:
                 self.logger.error(f"Watcher error: {e}")
 
+    def _trigger_save_summary_refresh(self) -> None:
+        if self._save_summary_refreshing:
+            return
+        self._save_summary_refreshing = True
+
+        def _bg() -> None:
+            try:
+                summary = read_save_summary_fast(self.cfg)
+                self._save_summary_cache = summary
+                self._save_summary_at = time.monotonic()
+                if summary.get("world_name"):
+                    self.memory.set_world_key(f"{summary['world_name']}_{self.cfg.bot_host}:{self.cfg.bot_port}")
+            finally:
+                self._save_summary_refreshing = False
+
+        threading.Thread(target=_bg, name="mc-save-summary", daemon=True).start()
+
     # ---------- Control Panel API handlers ----------
 
     def _panel_get_state(self) -> dict[str, Any]:
         now = time.monotonic()
         if now - self._save_summary_at > 20.0:
-            self._save_summary_cache = read_save_summary_fast(self.cfg)
-            self._save_summary_at = now
+            self._trigger_save_summary_refresh()
         cpm_ok, cpm_file = detect_cpm_mod(self.cfg)
         bot_env = BotBridge.env_status()
         inst = resolve_mc_instance_from_config(self.cfg)
         sch_files = scan_schematic_files(inst)
+        bot_st = self.bot_bridge.get_state()
+        chest_totals = self.memory.total_item_counts()
+        plan_steps = bot_st.get("plan_steps") or self.plan_runner.get_steps()
+        bot_mode = bot_st.get("mode") or bot_st.get("companionMode") or self.cfg.companion_mode
+        bot_state = dict(bot_st)
+        bot_state["plan_steps"] = plan_steps
+        bot_state["mode"] = bot_mode
+        bot_state["reflex_stats"] = bot_st.get("reflex_stats") or {
+            "creeperDodges": 0, "lavaEscapes": 0, "unstucks": 0, "itemsCollected": 0, "lastReflex": "",
+        }
+        bot_state["mood"] = bot_st.get("mood") or {"mood": "cheerful", "energy": 88}
+
         return {
             "phase": self.phase,
             "listening": self.listening,
@@ -781,9 +978,17 @@ class CompanionApp:
             "effort_label": self._effort_short(),
             "detected_lan_port": self.log_watcher.last_lan_port,
             "detected_player": self.log_watcher.detected_player,
+            "companion_mode": self.cfg.companion_mode,
+            "voice_sfx_mode": self.cfg.voice_sfx_mode,
+            "survival_reflexes": self.cfg.survival_reflexes,
             "config": config_to_public_dict(self.cfg),
-            "bot": self.bot_bridge.get_state(),
+            "bot": bot_state,
+            "bot_state": bot_state,
             "build_checkpoint": BotBridge.get_checkpoint_summary(),
+            "memory_notes": self.memory.list_notes(),
+            "waypoints": self.memory.list_waypoints(),
+            "shared_chests": self.memory.list_chests(),
+            "craft_suggestions": self.memory.compute_craft_suggestions(bot_inv=bot_st.get("inventory"), chest_totals=chest_totals, limit=5),
             "env": {
                 "cpm_installed": cpm_ok,
                 "cpm_filename": cpm_file,
@@ -809,6 +1014,50 @@ class CompanionApp:
         except Exception:
             return []
 
+    def _panel_memory(self, body: dict[str, Any]) -> dict[str, Any]:
+        op = str(body.get("op") or "add").lower().strip()
+        if op == "add":
+            note = self.memory.add_note(
+                text=str(body.get("text") or ""),
+                tag=str(body.get("tag") or ""),
+                importance=body.get("importance", 3),
+            )
+            return {"ok": True, "note": note, "memory_notes": self.memory.list_notes()}
+        if op == "delete":
+            removed = self.memory.delete_note(str(body.get("id") or ""))
+            return {"ok": removed, "memory_notes": self.memory.list_notes()}
+        if op == "clear":
+            cnt = self.memory.clear_notes()
+            return {"ok": True, "removed": cnt, "memory_notes": []}
+        return {"ok": False, "error": f"未知 memory 操作: {op}"}
+
+    def _panel_waypoints(self, body: dict[str, Any]) -> dict[str, Any]:
+        op = str(body.get("op") or "set").lower().strip()
+        if op == "set":
+            name = str(body.get("name") or "").strip()
+            if not name:
+                return {"ok": False, "error": "传送点名称不能为空"}
+            st = self.bot_bridge.get_state(max_age_sec=0.8)
+            pos = st.get("pos") or {}
+            x = float(body["x"]) if body.get("x") is not None else float(pos.get("x", 0))
+            y = float(body["y"]) if body.get("y") is not None else float(pos.get("y", 64))
+            z = float(body["z"]) if body.get("z") is not None else float(pos.get("z", 0))
+            dim = str(body.get("dimension") or st.get("dimension") or "minecraft:overworld")
+            wp = self.memory.set_waypoint(name, x, y, z, dim, tag=str(body.get("tag") or ""), note=str(body.get("note") or ""))
+            if self.bot_bridge.is_connected():
+                self.bot_bridge.send_action({"action": "sync_waypoints", "waypoints": [wp]})
+            return {"ok": True, "waypoint": wp, "waypoints": self.memory.list_waypoints()}
+        if op == "delete":
+            ok = self.memory.delete_waypoint(str(body.get("name") or ""))
+            return {"ok": ok, "waypoints": self.memory.list_waypoints()}
+        if op == "go":
+            name = str(body.get("name") or "home").strip()
+            wp = self.memory.get_waypoint(name)
+            if not wp:
+                return {"ok": False, "error": f"找不到传送点: {name}"}
+            return self.bot_bridge.send_action({"action": "goto_waypoint", **wp})
+        return {"ok": False, "error": f"未知 waypoints 操作: {op}"}
+
     def _panel_update_config(self, body: dict[str, Any]) -> dict[str, Any]:
         reconfig_brain = False
         push_bot = False
@@ -820,22 +1069,43 @@ class CompanionApp:
                         for fk in ("enabled", "base_url", "model"):
                             if fk in pv:
                                 cur[fk] = pv[fk]
-                        # Preserve existing API key if blank
-                        if isinstance(pv.get("api_key"), str) and pv["api_key"].strip():
+                        if pv.get("clear_api_key"):
+                            cur["api_key"] = ""
+                        elif isinstance(pv.get("api_key"), str) and pv["api_key"].strip():
                             cur["api_key"] = pv["api_key"].strip()
                 continue
             if not hasattr(self.cfg, k):
                 continue
             if k == "model":
                 nv = MODEL_ALIASES.get(str(v).lower().strip(), str(v))
-                if nv != self.cfg.model:
+                if nv in MODEL_LABELS and nv != self.cfg.model:
                     self.cfg.model = nv
                     reconfig_brain = True
             elif k == "effort":
                 ev = str(v).lower().strip()
-                if ev in ("low", "medium", "high", "xhigh") and ev != self.cfg.effort:
-                    self.cfg.effort = ev
-                    reconfig_brain = True
+                if ev in ("low", "medium", "high", "xhigh"):
+                    allowed = SUPPORTED_EFFORTS.get(self.cfg.model, ("low", "medium", "high"))
+                    if ev not in allowed:
+                        ev = "high" if ev == "xhigh" and "high" in allowed else "medium"
+                    if ev != self.cfg.effort:
+                        self.cfg.effort = ev
+                        reconfig_brain = True
+            elif k == "persona":
+                pv = str(v).lower().strip()
+                if pv in PERSONA_LABELS:
+                    self.cfg.persona = pv
+            elif k == "voice_sfx_mode":
+                sv = str(v).lower().strip()
+                if sv in VOICE_SFX_MODES:
+                    self.cfg.voice_sfx_mode = sv
+            elif k == "companion_mode":
+                cm = str(v).lower().strip()
+                if cm in COMPANION_MODES:
+                    self.cfg.companion_mode = cm
+                    push_bot = True
+            elif k == "survival_reflexes":
+                self.cfg.survival_reflexes = bool(v)
+                push_bot = True
             elif k == "proactive_interval_sec":
                 self.cfg.proactive_interval_sec = max(15, min(300, int(v)))
             elif k == "vision_mode":
@@ -845,16 +1115,42 @@ class CompanionApp:
                 self.cfg.hud_enabled = bool(v)
                 self.hud.set_visible(self.cfg.hud_enabled)
             elif k == "bot_username":
-                self.cfg.bot_username = str(v).strip() or "Xiaoyi"
-                self.log_watcher.set_ignore_senders({self.cfg.bot_username})
+                clean_user = str(v).strip() or "Xiaoyi"
+                self.cfg.bot_username = clean_user
+                self.log_watcher.set_ignore_senders({clean_user})
                 push_bot = True
-            elif k.startswith("bot_") or k in ("cpm_emotes_enabled", "skin_variant"):
-                setattr(self.cfg, k, v)
+            elif k in ("bot_port", "bot_api_port", "bot_bridge_port", "panel_port"):
+                setattr(self.cfg, k, clamp_port(v, getattr(self.cfg, k)))
+            elif k == "bot_bridge_mode":
+                br = str(v).lower().strip()
+                if br in ("viaproxy", "direct"):
+                    self.cfg.bot_bridge_mode = br
+            elif k in ("bot_guard_enabled", "bot_auto_torch", "bot_auto_sleep", "bot_auto_eat", "bot_chat_reply", "bot_enabled", "cpm_emotes_enabled"):
+                setattr(self.cfg, k, bool(v))
                 push_bot = True
+            elif k == "skin_variant":
+                if str(v) in SKIN_VARIANTS:
+                    self.cfg.skin_variant = str(v)
+                    push_bot = True
+            elif k == "bot_host":
+                self.cfg.bot_host = str(v).strip() or "127.0.0.1"
+            elif k == "bot_owner":
+                self.cfg.bot_owner = str(v).strip()
+                push_bot = True
+            elif k == "bot_target_version":
+                self.cfg.bot_target_version = str(v).strip() or "26.2"
+            elif k == "build_mode":
+                self.cfg.build_mode = "survival" if str(v).lower() == "survival" else "precise"
+            elif k == "build_consume_materials":
+                self.cfg.build_consume_materials = bool(v)
             elif k == "build_step_delay_ms":
                 self.cfg.build_step_delay_ms = max(40, min(600, int(v)))
-            else:
-                setattr(self.cfg, k, v)
+            elif k in ("proactive_enabled", "local_event_chatter", "only_capture_when_mc_foreground", "start_muted", "open_panel_on_start", "use_json_schema", "fallback_enabled"):
+                setattr(self.cfg, k, bool(v))
+            elif k in ("voice", "tts_rate", "chat_prefix", "mc_log_path"):
+                setattr(self.cfg, k, str(v))
+            elif k == "fallback_order" and isinstance(v, list):
+                self.cfg.fallback_order = [str(x) for x in v if isinstance(x, str)]
 
         save_config(self.cfg)
         if reconfig_brain:
@@ -885,7 +1181,13 @@ class CompanionApp:
             threading.Thread(
                 target=self.tts.speak_blocking,
                 args=("你好呀！我是晓伊，现在正在陪你玩 Minecraft 二十六点二！",),
-                kwargs={"voice": self.cfg.voice, "rate": self.cfg.tts_rate},
+                kwargs={
+                    "voice": self.cfg.voice,
+                    "rate": self.cfg.tts_rate,
+                    "mode": self.cfg.voice_sfx_mode,
+                    "persona": self.cfg.persona,
+                    "mood": self._current_mood(),
+                },
                 daemon=True,
             ).start()
             return {"ok": True, "message": "正在播放音色试听…"}
@@ -907,8 +1209,59 @@ class CompanionApp:
         return {"ok": True, "message": "已断开实体伙伴"}
 
     def _panel_bot_action(self, body: dict[str, Any]) -> dict[str, Any]:
-        out = self.bot_bridge.send_action(body)
-        if body.get("action") == "guard" and isinstance(out.get("guardEnabled"), bool):
+        action = str(body.get("action") or "").strip().lower()
+        payload = dict(body)
+
+        if action == "set_mode":
+            mode = str(body.get("target") or body.get("mode") or "follow").lower().strip()
+            if mode in COMPANION_MODES:
+                self.cfg.companion_mode = mode
+                save_config(self.cfg)
+            payload = {"action": "set_mode", "target": mode}
+            return self.bot_bridge.send_action(payload)
+
+        if action == "recursive_craft":
+            target = str(body.get("target") or "").strip()
+            qty = max(1, min(32, int(body.get("count") or 1)))
+            if not payload.get("steps"):
+                st = self.bot_bridge.get_state(max_age_sec=0.8)
+                plan = plan_craft(target, qty, bot_inv=st.get("inventory"), chest_totals=self.memory.total_item_counts())
+                if not plan["ok"]:
+                    miss = ", ".join(f"{m['zh']}×{m['need']}" for m in plan["missing"][:4])
+                    return {"ok": False, "error": f"缺少材料，暂时无法递归合成 {item_zh(target)}：{miss}", "missing": plan["missing"]}
+                payload["steps"] = plan["steps"]
+            return self.bot_bridge.send_action(payload)
+
+        if action == "plan":
+            target = str(body.get("target") or "").strip()
+            if target and not body.get("steps"):
+                try:
+                    snap = self.plan_runner.load_macro(target)
+                except KeyError as e:
+                    return {"ok": False, "error": str(e)}
+                payload = {"action": "plan", "name": snap["name"], "steps": snap["steps"]}
+            elif isinstance(body.get("steps"), list):
+                snap = self.plan_runner.load_steps(str(body.get("name") or "多步计划"), body["steps"])
+                payload = {"action": "plan", "name": snap["name"], "steps": snap["steps"]}
+            return self.bot_bridge.send_action(payload)
+
+        if action == "go_home":
+            home = self.memory.get_waypoint("home")
+            if home:
+                payload = {"action": "goto_waypoint", **home}
+            return self.bot_bridge.send_action(payload)
+
+        if action == "goto_waypoint" and body.get("name") and body.get("x") is None:
+            wp = self.memory.get_waypoint(str(body["name"]))
+            if wp:
+                payload = {"action": "goto_waypoint", **wp}
+            return self.bot_bridge.send_action(payload)
+
+        out = self.bot_bridge.send_action(payload)
+        if action == "set_home" and out.get("ok") and isinstance(out.get("waypoint"), dict):
+            wp = out["waypoint"]
+            self.memory.set_waypoint("home", wp["x"], wp["y"], wp["z"], wp.get("dimension", "minecraft:overworld"), tag="基地")
+        if action == "guard" and isinstance(out.get("guardEnabled"), bool):
             self.cfg.bot_guard_enabled = out["guardEnabled"]
             save_config(self.cfg)
         return out
@@ -926,11 +1279,7 @@ class CompanionApp:
     def _panel_setup_cpm(self, _body: dict[str, Any]) -> dict[str, Any]:
         res = subprocess.run(
             [sys.executable, str(ROOT_DIR / "scripts" / "setup_cpm.py")],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=90,
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=90,
             creationflags=0x08000000 if os.name == "nt" else 0,
         )
         if res.returncode == 0:
@@ -940,11 +1289,7 @@ class CompanionApp:
     def _panel_setup_viaproxy(self, _body: dict[str, Any]) -> dict[str, Any]:
         res = subprocess.run(
             [sys.executable, str(ROOT_DIR / "scripts" / "setup_viaproxy.py")],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=180,
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180,
             creationflags=0x08000000 if os.name == "nt" else 0,
         )
         if res.returncode == 0:
@@ -961,21 +1306,23 @@ class CompanionApp:
         }
         return FallbackBrain.speed_test(cfg_obj)
 
-    # ---------- v3.0 Blueprint & Schematic Builder handlers ----------
+    # ---------- v3.0 / v4.0 Blueprint & Schematic Builder handlers ----------
 
     def _get_blueprint_rotated(self, source: str, bp_id: str, rotation: int = 0) -> dict[str, Any]:
         rot = (int(rotation or 0) // 90 * 90) % 360
         cache_key = (source, bp_id, rot)
-        if cache_key in self._bp_cache:
-            return self._bp_cache[cache_key]
+        with self._bp_lock:
+            if cache_key in self._bp_cache:
+                return self._bp_cache[cache_key]
         if source == "preset":
             bp = get_preset(bp_id)
         else:
             bp = load_schematic_by_id(bp_id, resolve_mc_instance_from_config(self.cfg))
         bp_rot = rotate_blueprint(bp, rot)
-        if len(self._bp_cache) > 12:
-            self._bp_cache.clear()
-        self._bp_cache[cache_key] = bp_rot
+        with self._bp_lock:
+            if len(self._bp_cache) > 12:
+                self._bp_cache.clear()
+            self._bp_cache[cache_key] = bp_rot
         return bp_rot
 
     def _resolve_build_origin(self, body: dict[str, Any]) -> dict[str, int]:
@@ -1016,20 +1363,36 @@ class CompanionApp:
         bp = self._get_blueprint_rotated(source, bp_id, rot)
         return {"ok": True, "layer": get_layer_slice(bp, y)}
 
+    def _panel_schematic_material_diff(self, body: dict[str, Any]) -> dict[str, Any]:
+        source = str(body.get("source") or "preset")
+        bp_id = str(body.get("id") or "")
+        rot = int(body.get("rotation") or 0)
+        bp = self._get_blueprint_rotated(source, bp_id, rot)
+        bot_st = self.bot_bridge.get_state(max_age_sec=0.8)
+        items = compute_material_diff(bp.get("materials") or [], bot_st.get("inventory"), self.memory.total_item_counts())
+        return {"ok": True, "items": items}
+
     def _panel_schematic_upload(self, body: dict[str, Any]) -> dict[str, Any]:
-        import base64
-        fname = Path(str(body.get("filename") or "upload.litematic")).name
+        raw_name = Path(str(body.get("filename") or "upload.litematic")).name
+        # Strip leading dots & NTFS-reserved characters
+        fname = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', "_", raw_name).lstrip(". ").strip() or "upload.litematic"
         low = fname.lower()
         if not (low.endswith(".litematic") or low.endswith(".schem")):
             return {"ok": False, "error": "仅支持 .litematic 或 .schem 投影文件"}
         raw_b64 = str(body.get("content_b64") or "")
         if not raw_b64:
             return {"ok": False, "error": "上传内容为空"}
-        data = base64.b64decode(raw_b64)
+        try:
+            data = base64.b64decode(raw_b64, validate=True)
+        except Exception:
+            return {"ok": False, "error": "Base64 文件编码非法"}
         RUNTIME_SCHEMATICS_DIR.mkdir(parents=True, exist_ok=True)
-        dest = RUNTIME_SCHEMATICS_DIR / fname
+        dest = (RUNTIME_SCHEMATICS_DIR / fname).resolve()
+        if dest.parent != RUNTIME_SCHEMATICS_DIR.resolve():
+            return {"ok": False, "error": "非法文件名路径"}
         dest.write_bytes(data)
-        self._bp_cache.clear()
+        with self._bp_lock:
+            self._bp_cache.clear()
         bp_id = f"uploaded:{fname}"
         bp = self._get_blueprint_rotated("file", bp_id, 0)
         return {"ok": True, "message": f"已导入「{bp['name']}」（{bp['total_blocks']} 块）", "blueprint": summarize_blueprint(bp, include_layer_y=0)}
@@ -1040,11 +1403,11 @@ class CompanionApp:
             return {"ok": False, "error": "请先输入你想建造的建筑描述"}
 
         def _ask_architect(prompt: str) -> str:
-            reply, _ctrl, meta = self.brain.ask(prompt)
-            if meta.get("status") == "SUCCESS" and meta.get("raw_response"):
-                return str(meta["raw_response"])
-            if reply:
-                return reply
+            # Use isolated one-shot AGY session so live companion history isn't polluted!
+            try:
+                return self.brain.ask_isolated(prompt, timeout_sec=65.0)
+            except Exception as e:
+                self.logger.warning(f"Isolated AGY architect failed ({e}), trying fallback...")
             if self.cfg.fallback_enabled:
                 fb_reply, _c, _ba, _em, _m = FallbackBrain.ask(
                     prompt_text=prompt,
@@ -1052,11 +1415,13 @@ class CompanionApp:
                     providers_cfg=self.cfg.fallback_providers,
                     order=self.cfg.fallback_order,
                 )
-                return fb_reply
+                if fb_reply:
+                    return fb_reply
             raise RuntimeError("AGY 未返回有效蓝图 JSON，请稍后再试或开启备用 API")
 
         bp = generate_and_save_blueprint(desc, _ask_architect)
-        self._bp_cache[(bp["source"], bp["id"], 0)] = bp
+        with self._bp_lock:
+            self._bp_cache[(bp["source"], bp["id"], 0)] = bp
         return {"ok": True, "message": f"已生成「{bp['name']}」（{bp['total_blocks']} 块）", "blueprint": summarize_blueprint(bp, include_layer_y=0)}
 
     def _panel_build_start(self, body: dict[str, Any]) -> dict[str, Any]:
@@ -1095,6 +1460,8 @@ class CompanionApp:
 
     def _nl_build_schematic(self, keyword: str) -> None:
         try:
+            if not keyword.strip():
+                raise ValueError("投影关键词不能为空")
             self._panel_build_start({"source": "file", "id": keyword, "anchor": "player"})
         except Exception as e:
             self._notify(f"⚠ 找不到投影「{keyword}」：{str(e)[:40]}", chime="error", color="#F59E0B")
@@ -1120,7 +1487,9 @@ class CompanionApp:
         def _on_hud_ready() -> None:
             self.hud.set_visible(self.cfg.hud_enabled)
             actual_port = self.panel.start()
-            self.cfg.panel_port = actual_port
+            if actual_port != self.cfg.panel_port:
+                self.cfg.panel_port = actual_port
+                save_config(self.cfg)
             self._refresh_status()
             regs = self.hotkeys.start()
             self.logger.info(f"Hotkeys registered: {regs}")
@@ -1134,7 +1503,8 @@ class CompanionApp:
             if failed_keys:
                 self._notify(f"⚠ 部分热键被占用: {failed_keys}", chime="error", color="#F59E0B")
             else:
-                self.tts.play_chime("ping")
+                if self.cfg.voice_sfx_mode != "silent":
+                    self.tts.play_chime("ping")
                 self._refresh_status()
             self.show_guide(duration_ms=9500)
             if self.cfg.open_panel_on_start:
@@ -1143,7 +1513,11 @@ class CompanionApp:
         self.hud.run_loop(on_ready=_on_hud_ready)
 
     def shutdown(self) -> None:
-        self.logger.info("Shutting down MC AGY Companion v2.0...")
+        with self._shutdown_lock:
+            if self._did_shutdown:
+                return
+            self._did_shutdown = True
+        self.logger.info("Shutting down MC AGY Companion v4.0...")
         self._stop_event.set()
         self.bot_bridge.disconnect()
         self.panel.stop()
@@ -1161,25 +1535,22 @@ def run_self_test() -> int:
 
     _setup_logging()
     cfg = load_config()
-    print(f"SELF-TEST config: model={cfg.model}, effort={cfg.effort}, vision_mode={cfg.vision_mode}, panel_port={cfg.panel_port}")
+    print(f"SELF-TEST config: model={cfg.model}, effort={cfg.effort}, vision_mode={cfg.vision_mode}, companion_mode={cfg.companion_mode}, voice_sfx_mode={cfg.voice_sfx_mode}, panel_port={cfg.panel_port}")
     print(f"SELF-TEST agy_exe: {resolve_agy_executable()}")
 
-    # 1. HUD check
     hud = CompanionHUD()
     hud.init_window()
     hud.set_status("已静音  ·  智能省流  ·  Helium Med", border_color="#34D399", dot_color="#34D399", pulse=True)
-    hud.show_toast("自检 Toast 正常 · v2.0 控制台就绪", duration_ms=1000, border_color="#38BDF8")
+    hud.show_toast("自检 Toast 正常 · v4.0 控制台就绪", duration_ms=1000, border_color="#38BDF8")
     hud.pump_once()
     hud.destroy()
     print("SELF-TEST HUD: OK")
 
-    # 2. Hotkeys check (Alt+V/X/C/P)
     hk = HotkeyManager({k: (lambda: None) for k in ("toggle_mic", "toggle_proactive", "look_now", "open_panel")})
     regs = hk.start()
     hk.stop()
     print(f"SELF-TEST hotkeys: {regs}")
 
-    # 3. Tray check
     tray_keys = (
         "open_panel", "toggle_bot", "toggle_mic", "toggle_proactive", "look_now", "show_guide",
         "set_freq_high", "set_freq_med", "set_freq_low", "set_freq_off",
@@ -1190,18 +1561,17 @@ def run_self_test() -> int:
     assert tray.create("muted") is not None
     print("SELF-TEST tray: OK")
 
-    # 4. Models check
     assert SENSE_VOICE_DIR.joinpath("model.int8.onnx").exists(), "Missing SenseVoice model!"
     assert VAD_PATH.exists(), "Missing Silero VAD model!"
     print("SELF-TEST models: OK")
 
-    # 5. Fast bot command router check
     assert match_fast_bot_command("跟我来")[0]["action"] == "follow"
     assert match_fast_bot_command("停下！")[0]["action"] == "stop"
+    assert match_fast_bot_command("设家")[0]["action"] == "set_home"
+    assert match_fast_bot_command("回家")[0]["action"] == "go_home"
     assert match_fast_bot_command("今天挖到钻石啦好开心") is None
     print("SELF-TEST fast_cmd_router: OK")
 
-    # 6. LAN port detection regex check
     with tempfile.NamedTemporaryFile("w", suffix=".log", delete=False, encoding="utf-8") as tf:
         temp_log = Path(tf.name)
     try:
@@ -1216,12 +1586,10 @@ def run_self_test() -> int:
     finally:
         temp_log.unlink(missing_ok=True)
 
-    # 7. Fallback envelope parser check
     r, c, ba, em = parse_full_envelope('{"reply":"走起","control":{"vision_mode":"smart"},"bot_action":{"action":"follow"},"emote":"happy"}')
     assert r == "走起" and c.get("vision_mode") == "smart" and ba.get("action") == "follow" and em == "happy"
     print("SELF-TEST fallback_parser: OK")
 
-    # 8. Panel HTTP server smoke test
     ps = PanelServer({"get_state": lambda: {"ok": True, "config": config_to_public_dict(cfg)}}, port=0)
     pport = ps.start()
     try:
@@ -1230,12 +1598,11 @@ def run_self_test() -> int:
             assert data.get("ok") is True
         with urllib.request.urlopen(f"http://127.0.0.1:{pport}/", timeout=3.0) as resp:
             html = resp.read().decode("utf-8")
-            assert "MC 26.2 陪玩控制台" in html
+            assert ("MC 26.2" in html or "星雾薄荷" in html)
         print(f"SELF-TEST panel_http (port {pport}): OK")
     finally:
         ps.stop()
 
-    # 9. CPM & ViaProxy readiness
     cpm_ok, cpm_file = detect_cpm_mod(cfg)
     print(f"SELF-TEST CPM_26.2: installed={cpm_ok} file={cpm_file}")
     print(f"SELF-TEST bot_env: {BotBridge.env_status()}")
@@ -1249,7 +1616,6 @@ def main() -> None:
     logger = _setup_logging()
     mutex = _acquire_single_instance_mutex()
     if mutex is None:
-        # Already running: open/focus the desktop control panel instead of silently exiting!
         cfg = load_config()
         launch_panel_window(cfg.panel_port, logger=lambda m: logger.info(m))
         logger.info("Another instance is already running; opened control panel.")

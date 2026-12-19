@@ -46,7 +46,7 @@ def detect_mc_version(instance_dir: Path, fallback: str = "26.2") -> str:
     return fallback
 
 
-def fetch_modrinth_fabric_jar(slug: str, game_version: str) -> tuple[str, str, str]:
+def fetch_modrinth_fabric_jar(slug: str, game_version: str) -> tuple[str, str, str, str]:
     params = urllib.parse.urlencode({
         "loaders": json.dumps(["fabric"]),
         "game_versions": json.dumps([game_version]),
@@ -60,10 +60,13 @@ def fetch_modrinth_fabric_jar(slug: str, game_version: str) -> tuple[str, str, s
     chosen = versions[0]
     files = chosen.get("files") or []
     primary = next((f for f in files if f.get("primary")), files[0])
-    return str(chosen.get("version_number") or ""), str(primary["filename"]), str(primary["url"])
+    sha512 = str((primary.get("hashes") or {}).get("sha512") or "")
+    return str(chosen.get("version_number") or ""), str(primary["filename"]), str(primary["url"]), sha512
 
 
-def download_verified(url: str, dest: Path) -> None:
+def download_verified(url: str, dest: Path, expected_sha512: str = "") -> None:
+    import hashlib
+
     dest.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=".dl_", suffix=dest.suffix, dir=str(dest.parent))
     os.close(fd)
@@ -72,6 +75,10 @@ def download_verified(url: str, dest: Path) -> None:
         req = urllib.request.Request(url, headers={"User-Agent": UA})
         with urllib.request.urlopen(req, timeout=90) as resp, tmp_path.open("wb") as f:
             shutil.copyfileobj(resp, f)
+        if expected_sha512:
+            h = hashlib.sha512(tmp_path.read_bytes()).hexdigest()
+            if h.lower() != expected_sha512.lower():
+                raise RuntimeError(f"SHA-512 校验失败: {url}")
         if not is_valid_zip(tmp_path):
             raise RuntimeError(f"ZIP 校验失败: {url}")
         tmp_path.replace(dest)
@@ -81,11 +88,20 @@ def download_verified(url: str, dest: Path) -> None:
 
 
 def install_mod(slug: str, mods_dir: Path, game_version: str, force: bool = False) -> dict[str, object]:
-    ver, fname, url = fetch_modrinth_fabric_jar(slug, game_version)
+    ver, fname, url, sha512 = fetch_modrinth_fabric_jar(slug, game_version)
     dest = mods_dir / fname
     if dest.exists() and not force and is_valid_zip(dest):
         return {"slug": slug, "version": ver, "filename": fname, "path": str(dest), "status": "already_installed"}
-    download_verified(url, dest)
+    # Remove stale older jars for this mod before installing the new one
+    patterns = ("custom-player-models", "customplayermodels") if slug == "custom-player-models" else (slug,)
+    for existing in list(mods_dir.glob("*.jar")):
+        low = existing.name.lower()
+        if existing.name != fname and any(p in low for p in patterns):
+            try:
+                existing.unlink(missing_ok=True)
+            except OSError:
+                pass
+    download_verified(url, dest, expected_sha512=sha512)
     return {"slug": slug, "version": ver, "filename": fname, "path": str(dest), "status": "installed"}
 
 

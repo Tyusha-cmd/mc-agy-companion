@@ -113,13 +113,35 @@ def _py_scalar(val: Any, default: Any = None) -> Any:
         return default
 
 
+def _bot_offline_uuid() -> str:
+    """Compute Minecraft offline UUIDv3 for configured bot_username so we skip bot .dat/stats."""
+    import hashlib
+    import uuid
+
+    cfg_path = ROOT / "config.json"
+    bot_name = ""
+    if cfg_path.exists():
+        try:
+            bot_name = str(json.loads(cfg_path.read_text(encoding="utf-8")).get("bot_username") or "").strip()
+        except Exception:
+            bot_name = ""
+    if not bot_name:
+        return ""
+    md5 = bytearray(hashlib.md5(f"OfflinePlayer:{bot_name}".encode("utf-8")).digest())
+    md5[6] = (md5[6] & 0x0F) | 0x30
+    md5[8] = (md5[8] & 0x3F) | 0x80
+    return str(uuid.UUID(bytes=bytes(md5))).lower()
+
+
 def _find_latest_save(saves_dir: Path, name: str | None = None) -> Path | None:
     if not saves_dir.exists():
         return None
     if name:
-        candidate = saves_dir / name
-        if (candidate / "level.dat").exists():
+        base = saves_dir.resolve()
+        candidate = (base / name).resolve()
+        if candidate.parent == base and (candidate / "level.dat").exists():
             return candidate
+        return None
     saves = [
         d for d in saves_dir.iterdir() if d.is_dir() and (d / "level.dat").exists()
     ]
@@ -207,12 +229,14 @@ def read_save_info(saves_dir: Path = DEFAULT_SAVES_DIR, save_name: str | None = 
     else:
         spawn_coords = [spawn_x, spawn_y, spawn_z]
 
-    # Player data: MC 26.x uses players/data/<uuid>.dat; legacy uses Data.Player
+    # Player data: MC 26.x uses players/data/<uuid>.dat; legacy uses Data.Player (skip companion bot UUID)
+    bot_uuid = _bot_offline_uuid()
     player = _get_nested(data, "Player")
     if player is None:
         for cand_dir in (save_dir / "players" / "data", save_dir / "playerdata"):
             if cand_dir.exists():
-                pfiles = sorted(cand_dir.glob("*.dat"), key=lambda p: p.stat().st_mtime, reverse=True)
+                pfiles = [p for p in cand_dir.glob("*.dat") if not bot_uuid or p.stem.lower() != bot_uuid]
+                pfiles.sort(key=lambda p: p.stat().st_mtime, reverse=True)
                 if pfiles:
                     player = _read_nbt_ro(pfiles[0])
                     break
@@ -226,11 +250,12 @@ def read_save_info(saves_dir: Path = DEFAULT_SAVES_DIR, save_name: str | None = 
     gamemode = GAMEMODES.get(gm_raw, str(gm_raw)) if gm_raw is not None else "unknown"
     hotbar = _extract_hotbar(player, items_zh)
 
-    # Stats: MC 26.x uses players/stats/<uuid>.json; legacy uses stats/<uuid>.json
+    # Stats: MC 26.x uses players/stats/<uuid>.json; legacy uses stats/<uuid>.json (skip companion bot UUID)
     stats_summary: dict[str, Any] = {}
     for stats_dir in (save_dir / "players" / "stats", save_dir / "stats"):
         if stats_dir.exists():
-            stat_files = sorted(stats_dir.glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True)
+            stat_files = [p for p in stats_dir.glob("*.json") if not bot_uuid or p.stem.lower() != bot_uuid]
+            stat_files.sort(key=lambda p: p.stat().st_mtime, reverse=True)
             if stat_files:
                 try:
                     raw_stats = json.loads(stat_files[0].read_text(encoding="utf-8"))

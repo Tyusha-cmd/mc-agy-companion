@@ -1,9 +1,10 @@
-"""Persistent streaming wrapper around the official `agy` CLI (uses user's AGY quota)."""
+"""Persistent streaming wrapper around the official `agy` CLI with non-blocking timeout & isolated oneshot."""
 
 from __future__ import annotations
 
 import json
 import os
+import queue
 import re
 import shutil
 import subprocess
@@ -36,7 +37,6 @@ def parse_companion_envelope(raw_text: str) -> tuple[str, dict[str, Any]]:
     candidates = [txt]
     for m in JSON_FENCE_RE.finditer(txt):
         candidates.insert(0, m.group(1).strip())
-    # Also try extracting outermost {...} if model added text around it
     first_brace = txt.find("{")
     last_brace = txt.rfind("}")
     if 0 <= first_brace < last_brace:
@@ -50,16 +50,32 @@ def parse_companion_envelope(raw_text: str) -> tuple[str, dict[str, Any]]:
                 ctrl = obj.get("control")
                 if not isinstance(ctrl, dict):
                     ctrl = {}
-                # Strip any stray markdown symbols from spoken reply
                 reply = re.sub(r"[*_`#]+", "", reply).strip()
                 return reply, ctrl
         except Exception:
             continue
 
-    # Plain-text fallback
     cleaned = re.sub(r"```.*?```", "", txt, flags=re.DOTALL)
     cleaned = re.sub(r"[*_`#]+", "", cleaned).strip()
     return cleaned, {}
+
+
+def _spawn_stdout_reader(proc: subprocess.Popen) -> queue.Queue[str | None]:
+    """Read stdout lines on a daemon thread so caller can enforce true non-blocking timeouts."""
+    line_q: queue.Queue[str | None] = queue.Queue()
+
+    def _reader() -> None:
+        try:
+            if proc.stdout:
+                for line in proc.stdout:
+                    line_q.put(line)
+        except Exception:
+            pass
+        finally:
+            line_q.put(None)
+
+    threading.Thread(target=_reader, name="agy-stdout", daemon=True).start()
+    return line_q
 
 
 class AgyBrain:
@@ -82,6 +98,7 @@ class AgyBrain:
         self._logger = logger or (lambda msg: None)
 
         self._proc: subprocess.Popen | None = None
+        self._stdout_q: queue.Queue[str | None] | None = None
         self._lock = threading.Lock()
         self.conversation_id: str | None = None
         self.turn_count = 0
@@ -92,7 +109,7 @@ class AgyBrain:
         except Exception:
             pass
 
-    def _build_cmd(self, resume_id: str | None) -> list[str]:
+    def _build_cmd(self, resume_id: str | None, *, use_schema: bool | None = None) -> list[str]:
         agy_exe = resolve_agy_executable()
         model_slug = resolve_model_slug(self.model, self.effort)
         cmd = [
@@ -108,7 +125,8 @@ class AgyBrain:
         ]
         if resume_id:
             cmd.extend(["--conversation", resume_id])
-        if self.use_json_schema and self.schema_path and self.schema_path.exists():
+        want_schema = self.use_json_schema if use_schema is None else use_schema
+        if want_schema and self.schema_path and self.schema_path.exists():
             cmd.extend(["--json-schema", str(self.schema_path)])
         return cmd
 
@@ -116,8 +134,8 @@ class AgyBrain:
         self._stop_locked()
         cmd = self._build_cmd(resume_id)
         self._log(f"Starting persistent agy: {' '.join(cmd)}")
-        creationflags = 0x08000000 if os.name == "nt" else 0  # CREATE_NO_WINDOW
-        self._proc = subprocess.Popen(
+        creationflags = 0x08000000 if os.name == "nt" else 0
+        proc = subprocess.Popen(
             cmd,
             cwd=str(self.workspace_dir),
             stdin=subprocess.PIPE,
@@ -129,8 +147,8 @@ class AgyBrain:
             bufsize=1,
             creationflags=creationflags,
         )
-        # Drain stderr in daemon thread so pipe never fills
-        proc = self._proc
+        self._proc = proc
+        self._stdout_q = _spawn_stdout_reader(proc)
 
         def _drain_stderr() -> None:
             if not proc.stderr:
@@ -144,9 +162,11 @@ class AgyBrain:
 
     def _stop_locked(self) -> None:
         if self._proc is None:
+            self._stdout_q = None
             return
         proc = self._proc
         self._proc = None
+        self._stdout_q = None
         try:
             if proc.stdin:
                 proc.stdin.close()
@@ -173,7 +193,6 @@ class AgyBrain:
             self._log("Conversation reset.")
 
     def reconfigure(self, model: str | None = None, effort: str | None = None) -> bool:
-        """Hot-restart persistent process with updated model/effort while resuming conversation."""
         with self._lock:
             new_model = model or self.model
             new_effort = effort or self.effort
@@ -181,10 +200,66 @@ class AgyBrain:
                 return False
             self.model = new_model
             self.effort = new_effort
-            # Restart cleanly on next turn (or immediately) preserving conversation_id
             self._stop_locked()
             self._log(f"Reconfigured to model={self.model} effort={self.effort} (will resume={self.conversation_id})")
             return True
+
+    def ask_isolated(self, prompt_text: str, timeout_sec: float = 65.0) -> str:
+        """Run a one-shot non-polluting agy prompt without touching the live companion session."""
+        cmd = self._build_cmd(resume_id=None, use_schema=False)
+        creationflags = 0x08000000 if os.name == "nt" else 0
+        proc = subprocess.Popen(
+            cmd,
+            cwd=str(self.workspace_dir),
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            bufsize=1,
+            creationflags=creationflags,
+        )
+        line_q = _spawn_stdout_reader(proc)
+        try:
+            assert proc.stdin is not None
+            payload = json.dumps({"event": "user", "message": {"content": prompt_text}}, ensure_ascii=False)
+            proc.stdin.write(payload + "\n")
+            proc.stdin.flush()
+            deadline = time.monotonic() + timeout_sec
+            while True:
+                rem = deadline - time.monotonic()
+                if rem <= 0:
+                    raise TimeoutError("AI 蓝图生成超时")
+                try:
+                    line = line_q.get(timeout=min(rem, 0.5))
+                except queue.Empty:
+                    continue
+                if line is None:
+                    raise RuntimeError("agy 进程提前结束")
+                try:
+                    ev = json.loads(line)
+                except Exception:
+                    continue
+                if ev.get("event") == "result":
+                    res = ev.get("result") or {}
+                    if str(res.get("status")) != "SUCCESS":
+                        raise RuntimeError(str(res.get("error") or "agy 返回非成功状态"))
+                    return str(res.get("response") or "")
+        finally:
+            try:
+                if proc.stdin:
+                    proc.stdin.close()
+            except Exception:
+                pass
+            try:
+                proc.terminate()
+                proc.wait(timeout=2.0)
+            except Exception:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
 
     def ask(self, prompt_text: str, timeout_sec: float = 90.0) -> tuple[str, dict[str, Any], dict[str, Any]]:
         """Send one turn and return (reply_text, control_dict, meta_dict)."""
@@ -195,10 +270,10 @@ class AgyBrain:
                 self.turn_count = 0
                 self._stop_locked()
 
-            if self._proc is None or self._proc.poll() is not None:
+            if self._proc is None or self._proc.poll() is not None or self._stdout_q is None:
                 self._start_locked(resume_id=self.conversation_id)
 
-            assert self._proc is not None and self._proc.stdin is not None and self._proc.stdout is not None
+            assert self._proc is not None and self._proc.stdin is not None and self._stdout_q is not None
             payload = json.dumps(
                 {"event": "user", "message": {"content": prompt_text}},
                 ensure_ascii=False,
@@ -210,7 +285,7 @@ class AgyBrain:
             except Exception as e:
                 self._log(f"Write failed ({e}), restarting without resume...")
                 self._start_locked(resume_id=None)
-                assert self._proc is not None and self._proc.stdin is not None and self._proc.stdout is not None
+                assert self._proc is not None and self._proc.stdin is not None and self._stdout_q is not None
                 self._proc.stdin.write(payload + "\n")
                 self._proc.stdin.flush()
 
@@ -220,16 +295,22 @@ class AgyBrain:
             error_msg = ""
             usage: dict[str, Any] = {}
             deadline = time.monotonic() + timeout_sec
+            line_q = self._stdout_q
 
             while True:
-                if time.monotonic() > deadline:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
                     self._log("Turn timed out; terminating agy process.")
                     self._stop_locked()
                     return "刚才脑子卡壳超时啦，你再说一遍试试。", {}, {"status": "TIMEOUT"}
 
-                line = self._proc.stdout.readline()
-                if not line:
-                    rc = self._proc.poll()
+                try:
+                    line = line_q.get(timeout=min(remaining, 0.5))
+                except queue.Empty:
+                    continue
+
+                if line is None:
+                    rc = self._proc.poll() if self._proc else None
                     self._log(f"EOF from agy stdout (rc={rc})")
                     self._stop_locked()
                     return "", {}, {"status": "EOF", "rc": rc}

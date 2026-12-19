@@ -14,7 +14,10 @@ def _load(name: str):
     path = KB_DIR / name
     if not path.exists():
         return None
-    return json.loads(path.read_text(encoding="utf-8"))
+    try:
+        return json.loads(path.read_text(encoding="utf-8", errors="replace"))
+    except Exception:
+        return None
 
 
 def search(query: str, limit: int = 12) -> dict:

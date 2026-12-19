@@ -1,7 +1,12 @@
-// Vanilla-clean companion skills: follow, come, tp, stop, mine, chop, torch, guard, fish, chest, give, sleep, craft.
+// Vanilla-clean companion skills (v4.0): follow, come, tp, stop, mine, chop, torch, guard, fish,
+// chest, give, sleep, craft, recursive_craft, smelt, scan_chests, set_home, go_home, goto_waypoint,
+// equip_best, set_mode, farm, tunnel, plan, chat, emote, set_skin.
 
 import pkgPathfinder from 'mineflayer-pathfinder';
 import { Vec3 } from 'vec3';
+import { isSafeId, isSafeUser, sanitizeChatText, stripNs, VALID_COMPANION_MODES } from './state.js';
+import { equipBestArmor, equipBestTool, equipBestWeapon } from './equip.js';
+import { recordChestContents, recursiveCraft, scanNearbyChests, smeltItem } from './crafting.js';
 
 const { goals } = pkgPathfinder;
 
@@ -21,9 +26,9 @@ const BLOCK_ALIASES = {
   '铜': ['copper_ore', 'deepslate_copper_ore'],
   stone: ['stone', 'cobblestone', 'deepslate'],
   '石头': ['stone', 'cobblestone', 'deepslate'],
-  wood: ['oak_log', 'birch_log', 'spruce_log', 'jungle_log', 'acacia_log', 'dark_oak_log', 'cherry_log', 'pale_oak_log'],
-  '木头': ['oak_log', 'birch_log', 'spruce_log', 'jungle_log', 'acacia_log', 'dark_oak_log', 'cherry_log', 'pale_oak_log'],
-  '树': ['oak_log', 'birch_log', 'spruce_log', 'jungle_log', 'acacia_log', 'dark_oak_log', 'cherry_log', 'pale_oak_log'],
+  wood: ['oak_log', 'birch_log', 'spruce_log', 'jungle_log', 'acacia_log', 'dark_oak_log', 'cherry_log', 'pale_oak_log', 'mangrove_log'],
+  '木头': ['oak_log', 'birch_log', 'spruce_log', 'jungle_log', 'acacia_log', 'dark_oak_log', 'cherry_log', 'pale_oak_log', 'mangrove_log'],
+  '树': ['oak_log', 'birch_log', 'spruce_log', 'jungle_log', 'acacia_log', 'dark_oak_log', 'cherry_log', 'pale_oak_log', 'mangrove_log'],
 };
 
 const SAPLING_FOR_LOG = {
@@ -34,6 +39,16 @@ const SAPLING_FOR_LOG = {
   acacia_log: 'acacia_sapling',
   dark_oak_log: 'dark_oak_sapling',
   cherry_log: 'cherry_sapling',
+  pale_oak_log: 'pale_oak_sapling',
+  mangrove_log: 'mangrove_propagule',
+};
+
+const CROP_MATURE_AGE = {
+  wheat: { age: 7, seed: 'wheat_seeds' },
+  carrots: { age: 7, seed: 'carrot' },
+  potatoes: { age: 7, seed: 'potato' },
+  beetroots: { age: 3, seed: 'beetroot_seeds' },
+  nether_wart: { age: 3, seed: 'nether_wart' },
 };
 
 const HOSTILE_NAMES = new Set([
@@ -42,13 +57,41 @@ const HOSTILE_NAMES = new Set([
   'stray', 'bogged', 'phantom', 'slime', 'magma_cube', 'blaze', 'wither_skeleton',
 ]);
 
+const KEEP_ITEMS = new Set([
+  'torch', 'soul_torch', 'fishing_rod', 'shield', 'water_bucket', 'bucket', 'bow', 'arrow',
+  'bread', 'cooked_beef', 'cooked_porkchop', 'cooked_chicken', 'cooked_salmon',
+  'cooked_mutton', 'cooked_cod', 'baked_potato', 'golden_carrot', 'apple',
+  'crafting_table', 'furnace',
+]);
+
+function isProtectedItem(name) {
+  const n = stripNs(name);
+  if (KEEP_ITEMS.has(n)) return true;
+  return (
+    n.endsWith('_sword') || n.endsWith('_pickaxe') || n.endsWith('_axe') ||
+    n.endsWith('_shovel') || n.endsWith('_hoe') || n.endsWith('_helmet') ||
+    n.endsWith('_chestplate') || n.endsWith('_leggings') || n.endsWith('_boots')
+  );
+}
+
+function safeCount(raw, fallback = 4, min = 1, max = 64) {
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(min, Math.min(max, Math.floor(n)));
+}
+
 export class CompanionSkills {
-  constructor(getBot, store, body) {
+  constructor(getBot, store, body, getBuilder = null) {
     this.getBot = getBot;
     this.store = store;
     this.body = body;
-    this.mode = 'idle'; // 'idle' | 'follow' | 'mining' | 'fishing'
+    this.getBuilder = getBuilder;
+    this.mode = 'idle'; // 'idle' | 'follow' | 'mining' | 'fishing' | 'chopping' | 'farming' | 'tunneling' | 'crafting'
     this.stopToken = 0;
+    this._lastAutoTorchAt = 0;
+    this._lastAutoSleepAt = 0;
+    this._lastBaseTendAt = 0;
+    this._lastInvWarnAt = 0;
   }
 
   _nextToken() {
@@ -78,7 +121,7 @@ export class CompanionSkills {
     }
     const action = String(payload.action || '').trim().toLowerCase();
     const target = String(payload.target || '').trim();
-    const count = Math.max(1, Math.min(32, Number(payload.count || 4)));
+    const count = safeCount(payload.count, 4, 1, 32);
 
     switch (action) {
       case 'stop':
@@ -94,31 +137,65 @@ export class CompanionSkills {
       case 'chop':
         return this.chopTree(count);
       case 'torch':
-        return this.placeTorch();
+        return this.placeTorch({ finishTask: false });
       case 'guard':
         return this.toggleGuard(payload.enabled);
       case 'fish':
         return this.goFish(count);
       case 'chest':
         return this.depositChest();
+      case 'scan_chests':
+        return this.scanChests(safeCount(payload.maxDist, 16, 4, 24));
       case 'give':
         return this.giveItem(target, count);
       case 'sleep':
         return this.sleepNearbyBed();
       case 'craft':
         return this.craftItem(target || 'torch', count);
-      case 'chat':
-        if (payload.message) {
-          bot.chat(String(payload.message).slice(0, 220));
-          return { ok: true, message: '已发送聊天' };
+      case 'recursive_craft':
+        return this.runRecursiveCraft(payload.steps || [], target || 'item');
+      case 'smelt':
+        return this.runSmelt(target || 'iron_ingot', count);
+      case 'equip_best':
+        return this.equipBestAll();
+      case 'set_home':
+        return this.setHome(payload);
+      case 'go_home':
+        return this.goHome();
+      case 'goto_waypoint':
+        return this.gotoWaypoint(payload);
+      case 'set_mode':
+        return this.setCompanionMode(target || payload.mode || 'follow');
+      case 'farm':
+        return this.farmCrops(count);
+      case 'tunnel':
+        return this.digTunnel(safeCount(payload.length ?? payload.count, 8, 2, 32));
+      case 'plan':
+        return this.runPlan(payload.steps || [], payload.name || '多步计划');
+      case 'sync_waypoints':
+        if (Array.isArray(payload.waypoints)) {
+          for (const wp of payload.waypoints) {
+            if (wp && wp.name) this.store.setWaypoint(wp.name, wp);
+          }
+          return { ok: true, count: this.store.waypoints.size };
         }
-        return { ok: false, error: '消息为空' };
+        return { ok: false, error: 'waypoints 必须为数组' };
+      case 'chat': {
+        const cleanMsg = sanitizeChatText(payload.message);
+        if (!cleanMsg) {
+          return { ok: false, error: '消息为空或禁止发送斜杠命令' };
+        }
+        await this.store.enqueueCommand(bot, cleanMsg);
+        return { ok: true, message: '已发送聊天' };
+      }
       case 'emote':
         await this.body.triggerEmote(target || 'happy');
         return { ok: true, message: `已播动作 ${target || 'happy'}` };
       case 'set_skin':
         if (target === 'vanilla_2d' || target === 'reset') {
-          bot.chat(`/cpm setskin -r ${bot.username}`);
+          if (isSafeUser(bot.username)) {
+            await this.store.enqueueCommand(bot, `/cpm setskin -r ${bot.username}`);
+          }
           this.store.config.skinVariant = 'vanilla_2d';
           return { ok: true, message: '已重置为原版 2D 皮肤' };
         }
@@ -130,6 +207,204 @@ export class CompanionSkills {
       default:
         return { ok: false, error: `未知动作: ${action}` };
     }
+  }
+
+  setCompanionMode(modeName) {
+    const m = String(modeName || '').trim().toLowerCase();
+    if (!VALID_COMPANION_MODES.has(m)) {
+      return { ok: false, error: `不支持的伙伴模式: ${m}` };
+    }
+    this.store.config.companionMode = m;
+    if (m === 'follow') {
+      this.followOwner();
+    } else if (m === 'guard') {
+      this.store.config.guardEnabled = true;
+    } else if (m === 'base_keeper') {
+      const home = this.store.getWaypoint('home');
+      if (home && home.dimension === String(this.getBot()?.game?.dimension || 'minecraft:overworld')) {
+        this.gotoWaypoint({ ...home, name: 'home' });
+      }
+    }
+    const labels = {
+      follow: '陪玩跟随',
+      base_keeper: '基地管家',
+      miner: '矿洞搭子',
+      builder: '建筑助手',
+      guard: '护卫模式',
+    };
+    return { ok: true, mode: m, message: `已切换至「${labels[m] || m}」模式` };
+  }
+
+  setHome(payload = {}) {
+    const bot = this.getBot();
+    const p = bot.entity.position;
+    const x = Number.isFinite(Number(payload.x)) ? Number(payload.x) : Math.round(p.x * 10) / 10;
+    const y = Number.isFinite(Number(payload.y)) ? Number(payload.y) : Math.round(p.y * 10) / 10;
+    const z = Number.isFinite(Number(payload.z)) ? Number(payload.z) : Math.round(p.z * 10) / 10;
+    const dim = String(payload.dimension || bot.game?.dimension || 'minecraft:overworld');
+    const name = String(payload.name || 'home').trim() || 'home';
+    const wp = { name, x, y, z, dimension: dim, tag: payload.tag || '基地' };
+    this.store.setWaypoint(name, wp);
+    this.store.emitEvent('waypoint_set', `已记下基地坐标 (${Math.round(x)}, ${Math.round(y)}, ${Math.round(z)})！`, { waypoint: wp });
+    return { ok: true, waypoint: wp, message: `已将「${name}」设为 (${Math.round(x)}, ${Math.round(y)}, ${Math.round(z)})` };
+  }
+
+  goHome() {
+    const home = this.store.getWaypoint('home');
+    if (!home) return { ok: false, error: '尚未设置基地坐标，请先点「设家」或说「记住这里」' };
+    return this.gotoWaypoint(home);
+  }
+
+  gotoWaypoint(payload = {}) {
+    const bot = this.getBot();
+    const name = String(payload.name || payload.target || '').trim();
+    const wp = (Number.isFinite(Number(payload.x)) && Number.isFinite(Number(payload.y)) && Number.isFinite(Number(payload.z)))
+      ? {
+          name: name || '目标点',
+          x: Number(payload.x),
+          y: Number(payload.y),
+          z: Number(payload.z),
+          dimension: String(payload.dimension || bot.game?.dimension || 'minecraft:overworld'),
+        }
+      : this.store.getWaypoint(name);
+
+    if (!wp) return { ok: false, error: `找不到传送点: ${name || 'home'}` };
+
+    const curDim = String(bot.game?.dimension || 'minecraft:overworld').toLowerCase();
+    const wpDim = String(wp.dimension || 'minecraft:overworld').toLowerCase();
+    if (curDim !== wpDim) {
+      return {
+        ok: false,
+        crossDimension: true,
+        error: `跨维度提示：当前在 ${curDim.replace('minecraft:', '')}，目标「${wp.name}」在 ${wpDim.replace('minecraft:', '')}，请先过传送门！`,
+      };
+    }
+
+    this._nextToken();
+    this.mode = 'idle';
+    const dist = Math.round(bot.entity.position.distanceTo(new Vec3(wp.x, wp.y, wp.z)));
+    const eta = Math.ceil(dist / 4.3);
+    this.store.setTask('waypoint', `前往「${wp.name}」（约 ${dist}m · ETA ${eta}s）`, [
+      { text: `寻路至 (${Math.round(wp.x)}, ${Math.round(wp.y)}, ${Math.round(wp.z)})`, status: 'active' },
+    ]);
+    bot.pathfinder.setGoal(new goals.GoalNear(wp.x, wp.y, wp.z, 2));
+    return { ok: true, distance: dist, etaSec: eta, message: `正在前往「${wp.name}」，距离约 ${dist} 格（预计 ${eta} 秒）` };
+  }
+
+  async equipBestAll() {
+    const bot = this.getBot();
+    const armorEquipped = await equipBestArmor(bot);
+    const weapon = await equipBestWeapon(bot, { ensureShield: true });
+    return {
+      ok: true,
+      armorEquipped,
+      weapon: weapon?.name || '',
+      message: `已整理装备：更新 ${armorEquipped} 件护甲${weapon ? `，手持 ${weapon.name}` : ''}`,
+    };
+  }
+
+  async scanChests(maxDist = 16) {
+    const bot = this.getBot();
+    const token = this._nextToken();
+    this.store.setTask('scan_chests', `扫描附近 ${maxDist}m 箱子`, [{ text: '遍历附近容器建立索引', status: 'active' }]);
+    const res = await scanNearbyChests(bot, this.store, maxDist, { isCancelled: () => this.stopToken !== token });
+    if (this.stopToken === token) {
+      this.store.finishTask(res.ok ? 'done' : 'error', res.message || res.error || '扫描完成');
+    }
+    return res;
+  }
+
+  async runRecursiveCraft(steps, targetName = '') {
+    const bot = this.getBot();
+    const token = this._nextToken();
+    this.mode = 'crafting';
+    this.store.setTask('craft', `自动合成 ${targetName}`, [{ text: `执行 ${steps.length} 步合成链`, status: 'active' }]);
+    try {
+      const res = await recursiveCraft(bot, steps, this.store, { isCancelled: () => this.stopToken !== token });
+      if (this.stopToken === token) {
+        this.store.finishTask(res.ok ? 'done' : 'error', res.message || res.error || '');
+      }
+      return res;
+    } finally {
+      if (this.stopToken === token) this.mode = 'idle';
+    }
+  }
+
+  async runSmelt(itemName, count = 1) {
+    const bot = this.getBot();
+    const token = this._nextToken();
+    this.mode = 'crafting';
+    this.store.setTask('smelt', `烧炼 ${itemName} ×${count}`, [{ text: '寻找熔炉/高炉/烟熏炉并加燃料', status: 'active' }]);
+    (async () => {
+      try {
+        const res = await smeltItem(bot, itemName, count, this.store, { isCancelled: () => this.stopToken !== token });
+        if (this.stopToken === token) {
+          this.store.finishTask(res.ok ? 'done' : 'error', res.message || res.error || '');
+          this.store.emitEvent(res.ok ? 'task_done' : 'build_error', res.message || res.error || '');
+        }
+      } finally {
+        if (this.stopToken === token) this.mode = 'idle';
+      }
+    })();
+    return { ok: true, message: `开始烧炼 ${itemName} ×${count}` };
+  }
+
+  async runPlan(rawSteps, planName = '多步计划') {
+    if (!Array.isArray(rawSteps) || !rawSteps.length) {
+      return { ok: false, error: '计划步骤为空' };
+    }
+    const token = this._nextToken();
+    this.store.planSteps = rawSteps.map((st, idx) => ({
+      id: idx + 1,
+      action: String(st.action || '').trim().toLowerCase(),
+      args: st.args && typeof st.args === 'object' ? st.args : {},
+      title: String(st.title || st.action || `步骤 ${idx + 1}`).slice(0, 48),
+      status: 'pending',
+      retries: 0,
+      max_retries: Math.max(0, Math.min(3, Number(st.max_retries ?? 2))),
+      error: '',
+    }));
+    this.store.setTask('plan', `多步计划：${planName}`, this.store.planSteps.map((s) => ({ text: s.title, status: s.status })));
+
+    (async () => {
+      try {
+        for (const step of this.store.planSteps) {
+          if (this.stopToken !== token) return;
+          step.status = 'active';
+          let ok = false;
+          while (step.retries <= step.max_retries && this.stopToken === token) {
+            const out = await this.execute({ action: step.action, ...(step.args || {}) });
+            if (out?.ok) {
+              step.status = 'done';
+              step.error = '';
+              ok = true;
+              break;
+            }
+            step.retries += 1;
+            step.error = String(out?.error || '执行失败').slice(0, 120);
+            if (step.retries <= step.max_retries) {
+              await new Promise((r) => setTimeout(r, 800));
+            }
+          }
+          if (!ok) {
+            step.status = 'failed';
+            this.store.finishTask('error', `计划中断于「${step.title}」: ${step.error}`);
+            this.store.emitEvent('plan_failed', `计划「${planName}」卡在「${step.title}」啦：${step.error}`);
+            return;
+          }
+        }
+        if (this.stopToken === token) {
+          this.store.finishTask('done', `计划「${planName}」全部完成！`);
+          this.store.emitEvent('task_done', `计划「${planName}」全部搞定啦！`);
+        }
+      } catch (err) {
+        if (this.stopToken === token) {
+          this.store.finishTask('error', `计划异常: ${err.message}`);
+        }
+      }
+    })();
+
+    return { ok: true, message: `已启动多步计划「${planName}」（${rawSteps.length} 步）`, plan_steps: this.store.planSteps };
   }
 
   followOwner() {
@@ -161,8 +436,10 @@ export class CompanionSkills {
   teleportToOwner() {
     const bot = this.getBot();
     const owner = this.store.findOwnerEntity(bot)?.username || this.store.config.owner;
-    if (!owner) return { ok: false, error: '未设置主人玩家名' };
-    bot.chat(`/tp ${bot.username} ${owner}`);
+    if (!owner || !isSafeUser(owner) || !isSafeUser(bot.username)) {
+      return { ok: false, error: '主人或伙伴玩家名不合法，无法传送' };
+    }
+    this.store.enqueueCommand(bot, `/tp ${bot.username} ${owner}`).catch(() => {});
     this.body.triggerEmote('wave').catch(() => {});
     this.store.finishTask('done', `已传送到 ${owner} 身边`);
     return { ok: true, message: `已请求传送到 ${owner} 身边` };
@@ -181,11 +458,14 @@ export class CompanionSkills {
     const bot = this.getBot();
     const token = this._nextToken();
     this.mode = 'mining';
-    const names = BLOCK_ALIASES[target.toLowerCase()] || [target];
+    const cleanTarget = stripNs(target);
+    const names = BLOCK_ALIASES[target.toLowerCase()] || BLOCK_ALIASES[cleanTarget] || [cleanTarget];
     const ids = names
+      .filter((n) => isSafeId(n))
       .map((n) => bot.registry.blocksByName[n]?.id)
       .filter((id) => typeof id === 'number');
     if (!ids.length) {
+      this.mode = 'idle';
       this.store.finishTask('error', `未识别方块 ${target}`);
       return { ok: false, error: `未识别方块: ${target}` };
     }
@@ -196,7 +476,6 @@ export class CompanionSkills {
     }
     this.store.setTask('mine', `采集 ${target} ×${count}`, steps);
 
-    // Run asynchronously so HTTP call returns quickly
     (async () => {
       let mined = 0;
       try {
@@ -208,6 +487,7 @@ export class CompanionSkills {
             break;
           }
           if (this.store.taskSteps[i]) this.store.taskSteps[i].status = 'active';
+          await equipBestTool(bot, block);
           await bot.collectBlock.collect(block);
           mined += 1;
           if (this.store.taskSteps[i]) this.store.taskSteps[i].status = 'done';
@@ -230,6 +510,7 @@ export class CompanionSkills {
   async chopTree(count = 4) {
     const bot = this.getBot();
     const token = this._nextToken();
+    this.mode = 'chopping';
     const logNames = BLOCK_ALIASES.wood;
     const ids = logNames
       .map((n) => bot.registry.blocksByName[n]?.id)
@@ -250,19 +531,26 @@ export class CompanionSkills {
           if (!block) break;
           if (!plantedSpot) {
             const below = bot.blockAt(block.position.offset(0, -1, 0));
-            if (below && (below.name.includes('dirt') || below.name.includes('grass'))) {
+            if (below && (below.name.includes('dirt') || below.name.includes('grass') || below.name === 'mud')) {
               plantedSpot = block.position.clone();
               saplingName = SAPLING_FOR_LOG[block.name] || 'oak_sapling';
             }
           }
+          await equipBestTool(bot, block);
           await bot.collectBlock.collect(block);
           chopped += 1;
         }
-        // Replant sapling if we have one
+        if (this.stopToken !== token) return;
         if (plantedSpot && saplingName) {
-          const sap = bot.inventory.items().find((it) => it.name === saplingName || it.name.endsWith('_sapling'));
+          const sap = bot.inventory.items().find(
+            (it) => it.name === saplingName || it.name.endsWith('_sapling') || it.name === 'mangrove_propagule',
+          );
           if (sap) {
             try {
+              if (bot.entity.position.distanceTo(plantedSpot) > 3.8) {
+                await bot.pathfinder.goto(new goals.GoalNear(plantedSpot.x, plantedSpot.y, plantedSpot.z, 2.2));
+              }
+              if (this.stopToken !== token) return;
               await bot.equip(sap, 'hand');
               const ground = bot.blockAt(plantedSpot.offset(0, -1, 0));
               if (ground) await bot.placeBlock(ground, new Vec3(0, 1, 0));
@@ -271,25 +559,147 @@ export class CompanionSkills {
         }
         if (this.stopToken === token) {
           this.store.finishTask('done', `已砍伐原木 ×${chopped}`);
+          this.mode = 'idle';
         }
       } catch (err) {
-        if (this.stopToken === token) this.store.finishTask('error', `砍树中断: ${err.message}`);
+        if (this.stopToken === token) {
+          this.store.finishTask('error', `砍树中断: ${err.message}`);
+          this.mode = 'idle';
+        }
       }
     })();
 
     return { ok: true, message: `开始砍树补苗 ×${count}` };
   }
 
-  async placeTorch() {
+  async farmCrops(maxCrops = 16) {
+    const bot = this.getBot();
+    const token = this._nextToken();
+    this.mode = 'farming';
+    this.store.setTask('farm', `收菜补种 ×${maxCrops}`, [{ text: '寻找成熟农作物', status: 'active' }]);
+
+    (async () => {
+      let harvested = 0;
+      try {
+        for (let i = 0; i < maxCrops; i++) {
+          if (this.stopToken !== token) return;
+          const crop = bot.findBlock({
+            matching: (b) => {
+              if (!b || !(b.name in CROP_MATURE_AGE)) return false;
+              const props = b.getProperties?.() || {};
+              const age = Number(props.age ?? -1);
+              return age >= CROP_MATURE_AGE[b.name].age;
+            },
+            maxDistance: 18,
+          });
+          if (!crop) break;
+          const cropInfo = CROP_MATURE_AGE[crop.name];
+          const spot = crop.position.clone();
+          if (bot.entity.position.distanceTo(spot) > 3.8) {
+            await bot.pathfinder.goto(new goals.GoalNear(spot.x, spot.y, spot.z, 2.0));
+          }
+          if (this.stopToken !== token) return;
+          await bot.dig(crop);
+          harvested += 1;
+          // Replant same seed if available
+          const seedItem = bot.inventory.items().find((it) => it.name === cropInfo.seed);
+          if (seedItem) {
+            try {
+              const soil = bot.blockAt(spot.offset(0, -1, 0));
+              if (soil && (soil.name === 'farmland' || soil.name === 'soul_sand')) {
+                await bot.equip(seedItem, 'hand');
+                await bot.placeBlock(soil, new Vec3(0, 1, 0));
+              }
+            } catch {}
+          }
+        }
+        if (this.stopToken === token) {
+          this.store.finishTask('done', `收菜补种完成，共收获 ${harvested} 株`);
+          this.mode = 'idle';
+        }
+      } catch (err) {
+        if (this.stopToken === token) {
+          this.store.finishTask('error', `收菜中断: ${err.message}`);
+          this.mode = 'idle';
+        }
+      }
+    })();
+
+    return { ok: true, message: `开始收菜补种（最多 ${maxCrops} 株）` };
+  }
+
+  async digTunnel(length = 8) {
+    const bot = this.getBot();
+    const token = this._nextToken();
+    this.mode = 'tunneling';
+    const yaw = bot.entity.yaw;
+    // Snap direction to nearest cardinal XZ
+    const dx = Math.abs(Math.sin(yaw)) >= Math.abs(Math.cos(yaw)) ? -Math.sign(Math.sin(yaw)) : 0;
+    const dz = dx === 0 ? -Math.sign(Math.cos(yaw)) : 0;
+    const start = bot.entity.position.floored();
+    this.store.setTask('tunnel', `挖掘 1×2 隧道 ${length} 格`, [{ text: '自动插火把 · 遇岩浆中止', status: 'active' }]);
+
+    (async () => {
+      let dug = 0;
+      try {
+        for (let step = 1; step <= length; step++) {
+          if (this.stopToken !== token) return;
+          const feetPos = start.offset(dx * step, 0, dz * step);
+          const headPos = feetPos.offset(0, 1, 0);
+          const aheadPos = feetPos.offset(dx, 0, dz);
+          const checkPositions = [feetPos, headPos, aheadPos, aheadPos.offset(0, 1, 0)];
+          const hitLava = checkPositions.some((p) => {
+            const b = bot.blockAt(p);
+            return b && b.name.includes('lava');
+          });
+          if (hitLava) {
+            this.store.emitEvent('lava_escape', `前方发现岩浆！已安全停止挖掘（推进 ${dug} 格）`);
+            this.store.finishTask('paused', `遇岩浆中止隧道（推进 ${dug} 格）`);
+            this.mode = 'idle';
+            return;
+          }
+          for (const targetPos of [headPos, feetPos]) {
+            const blk = bot.blockAt(targetPos);
+            if (blk && blk.boundingBox === 'block' && blk.diggable) {
+              await equipBestTool(bot, blk);
+              await bot.dig(blk);
+            }
+          }
+          await bot.pathfinder.goto(new goals.GoalBlock(feetPos.x, feetPos.y, feetPos.z));
+          dug += 1;
+          if (step % 8 === 0) {
+            await this.placeTorch({ finishTask: false });
+          }
+        }
+        if (this.stopToken === token) {
+          this.store.finishTask('done', `隧道完成，推进 ${dug} 格`);
+          this.mode = 'idle';
+        }
+      } catch (err) {
+        if (this.stopToken === token) {
+          this.store.finishTask('error', `隧道挖掘中断: ${err.message}`);
+          this.mode = 'idle';
+        }
+      }
+    })();
+
+    return { ok: true, message: `开始向前挖掘 1×2 安全隧道 ${length} 格` };
+  }
+
+  async placeTorch({ finishTask = false } = {}) {
     const bot = this.getBot();
     const torch = bot.inventory.items().find((it) => it.name === 'torch');
     if (!torch) return { ok: false, error: '背包里没有火把' };
     try {
       await bot.equip(torch, 'hand');
       const ground = bot.blockAt(bot.entity.position.offset(0, -1, 0));
-      if (!ground || ground.name === 'air') return { ok: false, error: '脚下不是实体方块' };
+      if (!ground || ground.name === 'air' || ground.boundingBox !== 'block') {
+        return { ok: false, error: '脚下不是实体方块' };
+      }
       await bot.placeBlock(ground, new Vec3(0, 1, 0));
-      this.store.finishTask('done', '已插下一支火把');
+      if (finishTask) {
+        this.store.finishTask('done', '已插下一支火把');
+      }
       return { ok: true, message: '已插好火把' };
     } catch (err) {
       return { ok: false, error: `插火把失败: ${err.message}` };
@@ -340,29 +750,55 @@ export class CompanionSkills {
 
   async depositChest() {
     const bot = this.getBot();
-    const chestBlock = bot.findBlock({
-      matching: (b) => b && (b.name === 'chest' || b.name === 'barrel'),
-      maxDistance: 16,
-    });
-    if (!chestBlock) return { ok: false, error: '附近 16 格找不到箱子或木桶' };
-    try {
-      await bot.pathfinder.goto(new goals.GoalNear(chestBlock.position.x, chestBlock.position.y, chestBlock.position.z, 2));
-      const chest = await bot.openContainer(chestBlock);
-      const keep = new Set(['torch', 'fishing_rod', 'shield', 'bread', 'cooked_beef', 'cooked_porkchop', 'cooked_chicken', 'cooked_salmon']);
-      let moved = 0;
-      for (const it of bot.inventory.items()) {
-        if (keep.has(it.name) || it.name.includes('sword') || it.name.includes('pickaxe') || it.name.includes('axe')) continue;
-        try {
-          await chest.deposit(it.type, null, it.count);
-          moved += it.count;
-        } catch {}
+    const containerNames = new Set(['chest', 'trapped_chest', 'barrel']);
+    const ids = Array.from(containerNames)
+      .map((n) => bot.registry.blocksByName[n]?.id)
+      .filter((id) => typeof id === 'number');
+    const positions = bot.findBlocks({ matching: ids, maxDistance: 16, count: 12 }) || [];
+    if (!positions.length) return { ok: false, error: '附近 16 格找不到箱子或木桶' };
+
+    const itemsToStore = bot.inventory.items().filter((it) => !isProtectedItem(it.name));
+    if (!itemsToStore.length) return { ok: true, message: '背包里没有需要存放的多余物品' };
+
+    let movedTotal = 0;
+    for (const p of positions) {
+      if (!itemsToStore.some((it) => it.count > 0)) break;
+      const chestBlock = bot.blockAt(p);
+      if (!chestBlock) continue;
+      let chest = null;
+      try {
+        if (bot.entity.position.distanceTo(p) > 3.8) {
+          await bot.pathfinder.goto(new goals.GoalNear(p.x, p.y, p.z, 2.2));
+        }
+        chest = await bot.openContainer(chestBlock);
+        const existingNames = new Set(chest.containerItems().map((ci) => stripNs(ci.name)));
+        // Smart sort: deposit items matching existing container contents first, then remaining
+        const ordered = [...itemsToStore].sort((a, b) => {
+          const ah = existingNames.has(stripNs(a.name)) ? 0 : 1;
+          const bh = existingNames.has(stripNs(b.name)) ? 0 : 1;
+          return ah - bh;
+        });
+        for (const it of ordered) {
+          const cur = bot.inventory.items().find((x) => x.slot === it.slot && x.type === it.type);
+          if (!cur || cur.count <= 0) continue;
+          try {
+            await chest.deposit(cur.type, null, cur.count);
+            movedTotal += cur.count;
+            it.count = 0;
+          } catch {}
+        }
+        await recordChestContents(bot, this.store, chestBlock, chest);
+      } catch {
+        // try next chest
+      } finally {
+        if (chest) {
+          try { chest.close(); } catch {}
+        }
       }
-      chest.close();
-      this.store.finishTask('done', `已向箱子存入 ${moved} 件物品`);
-      return { ok: true, message: `已存入 ${moved} 件物品` };
-    } catch (err) {
-      return { ok: false, error: `存箱失败: ${err.message}` };
     }
+
+    this.store.finishTask('done', `已向箱子存入 ${movedTotal} 件物品`);
+    return { ok: true, moved: movedTotal, message: `已智能存入 ${movedTotal} 件物品并更新箱子索引` };
   }
 
   async giveItem(targetName, count = 1) {
@@ -375,6 +811,9 @@ export class CompanionSkills {
       : bot.inventory.items()[0];
     if (!item) return { ok: false, error: `背包里没有 ${targetName || '物品'}` };
     try {
+      if (bot.entity.position.distanceTo(ownerInfo.entity.position) > 3.5) {
+        await bot.pathfinder.goto(new goals.GoalNear(ownerInfo.entity.position.x, ownerInfo.entity.position.y, ownerInfo.entity.position.z, 2.0));
+      }
       await bot.lookAt(ownerInfo.entity.position.offset(0, 1.5, 0), true);
       await bot.toss(item.type, null, Math.min(count, item.count));
       this.store.finishTask('done', `已递给你 ${item.name}`);
@@ -386,6 +825,7 @@ export class CompanionSkills {
 
   async sleepNearbyBed() {
     const bot = this.getBot();
+    if (bot.isSleeping) return { ok: true, message: '我已经睡着啦' };
     const bed = bot.findBlock({
       matching: (b) => b && bot.isABed(b),
       maxDistance: 20,
@@ -394,6 +834,7 @@ export class CompanionSkills {
     try {
       await bot.pathfinder.goto(new goals.GoalNear(bed.position.x, bed.position.y, bed.position.z, 2));
       await bot.sleep(bed);
+      this.store.setMood('sleepy', 95);
       this.store.finishTask('done', '乖乖上床睡觉啦');
       return { ok: true, message: '晚安，我去睡觉啦' };
     } catch (err) {
@@ -403,18 +844,23 @@ export class CompanionSkills {
 
   async craftItem(itemName, count = 1) {
     const bot = this.getBot();
-    const itemDef = bot.registry.itemsByName[itemName];
+    const clean = stripNs(itemName);
+    const itemDef = bot.registry.itemsByName[clean];
     if (!itemDef) return { ok: false, error: `未识别物品: ${itemName}` };
     const table = bot.findBlock({
       matching: (b) => b && b.name === 'crafting_table',
       maxDistance: 12,
     });
     try {
+      if (table && bot.entity.position.distanceTo(table.position) > 3.8) {
+        await bot.pathfinder.goto(new goals.GoalNear(table.position.x, table.position.y, table.position.z, 2.2));
+      }
       const recipes = bot.recipesFor(itemDef.id, null, 1, table || null);
-      if (!recipes.length) return { ok: false, error: `材料不足或缺少工作台，暂时无法合成 ${itemName}` };
-      await bot.craft(recipes[0], Math.min(count, 8), table || null);
-      this.store.finishTask('done', `已合成 ${itemName} ×${count}`);
-      return { ok: true, message: `已合成 ${itemName}` };
+      if (!recipes.length) return { ok: false, error: `材料不足或缺少工作台，暂时无法合成 ${clean}` };
+      const craftedTimes = Math.min(count, 8);
+      await bot.craft(recipes[0], craftedTimes, table || null);
+      this.store.finishTask('done', `已合成 ${clean} ×${craftedTimes}`);
+      return { ok: true, crafted: craftedTimes, message: `已合成 ${clean} ×${craftedTimes} 次` };
     } catch (err) {
       return { ok: false, error: `合成失败: ${err.message}` };
     }
@@ -423,59 +869,104 @@ export class CompanionSkills {
   tickGuardAndAmbient() {
     const bot = this.getBot();
     if (!bot || !bot.entity) return;
+    const now = Date.now();
+    const builderStatus = this.getBuilder ? this.getBuilder()?.getStatus?.() : null;
+    const isBuilding = Boolean(builderStatus && builderStatus.status === 'building');
+    const cMode = this.store.config.companionMode || 'follow';
 
-    // 1. Guard nearby hostile mobs when guardEnabled & not sleeping (with 14-block leash)
-    if (this.store.config.guardEnabled && !bot.isSleeping && this.mode !== 'mining') {
+    const tod = Number(bot.time?.timeOfDay ?? 0);
+    const isNight = tod >= 12541 && tod <= 23458;
+
+    // 1. Auto-sleep when night & idle (or base_keeper)
+    if (this.store.config.autoSleep && isNight && !bot.isSleeping && !isBuilding && !this.store.activeTask && now - this._lastAutoSleepAt > 30000) {
+      this._lastAutoSleepAt = now;
+      this.sleepNearbyBed().catch(() => {});
+    }
+
+    // 2. Guard nearby hostile mobs (respects build/mining/chopping/fishing/builder modes + creeper safety)
+    const busyMode = isBuilding || cMode === 'builder' || ['mining', 'chopping', 'fishing', 'farming', 'tunneling', 'crafting'].includes(this.mode);
+    if (this.store.config.guardEnabled && !bot.isSleeping && !busyMode) {
       const ownerInfo = this.store.findOwnerEntity(bot);
       const anchor = ownerInfo ? ownerInfo.entity.position : bot.entity.position;
-      if (bot.pvp.target && ownerInfo && bot.entity.position.distanceTo(ownerInfo.entity.position) > 14) {
+      const leash = cMode === 'guard' ? 18 : 14;
+      const scanRange = cMode === 'guard' ? 12 : 7.5;
+      if (bot.pvp?.target && ownerInfo && bot.entity.position.distanceTo(ownerInfo.entity.position) > leash) {
         bot.pvp.stop();
         bot.pathfinder.setGoal(new goals.GoalNear(anchor.x, anchor.y, anchor.z, 3));
         return;
       }
       let threat = null;
-      let bestDist = 7.5;
+      let bestDist = scanRange;
       for (const ent of Object.values(bot.entities || {})) {
         if (!ent || !ent.position) continue;
         if (!HOSTILE_NAMES.has(ent.name || '')) continue;
-        if (ent.name === 'creeper' && ent.position.distanceTo(bot.entity.position) < 3.0) continue;
+        // Never melee creepers (reflex.js handles dodge + shield!)
+        if (ent.name === 'creeper') continue;
         const d = ent.position.distanceTo(anchor);
         if (d < bestDist) {
           bestDist = d;
           threat = ent;
         }
       }
-      if (threat && !bot.pvp.target) {
-        const sword = bot.inventory.items().find((it) => it.name.includes('sword') || it.name.includes('axe'));
-        if (sword) bot.equip(sword, 'hand').catch(() => {});
+      if (threat && !bot.pvp?.target && (bot.health ?? 20) > 8) {
+        equipBestWeapon(bot, { ensureShield: true }).catch(() => {});
         bot.pvp.attack(threat);
         this.store.emitEvent('guard_engage', `发现 ${threat.name}，正在护卫！`);
       }
     }
 
-    // 2. Auto-torch when dark and standing on solid block
-    if (this.store.config.autoTorch && !this.store.activeTask) {
+    // 3. Companion mode ambient behavior: miner trailing + auto-torch + inv full warning
+    if (cMode === 'miner' && !isBuilding && this.mode !== 'mining') {
+      const ownerInfo = this.store.findOwnerEntity(bot);
+      if (ownerInfo) {
+        const d = bot.entity.position.distanceTo(ownerInfo.entity.position);
+        if (d > 4.2 && !bot.pathfinder?.isMoving?.()) {
+          bot.pathfinder.setGoal(new goals.GoalFollow(ownerInfo.entity, 3), true);
+        }
+      }
+      const usedSlots = 36 - (bot.inventory?.emptySlotCount?.() ?? 36);
+      if (usedSlots >= 30 && now - this._lastInvWarnAt > 45000) {
+        this._lastInvWarnAt = now;
+        this.store.emitEvent('inv_full', `矿洞搭子提醒：我背包快满啦（${usedSlots}/36），需要我存箱子吗？`);
+      }
+    }
+
+    // 4. base_keeper idle tending
+    if (cMode === 'base_keeper' && !isBuilding && !this.store.activeTask && !isNight && now - this._lastBaseTendAt > 45000) {
+      this._lastBaseTendAt = now;
+      const home = this.store.getWaypoint('home');
+      if (home && home.dimension === String(bot.game?.dimension || 'minecraft:overworld')) {
+        if (bot.entity.position.distanceTo(new Vec3(home.x, home.y, home.z)) > 14) {
+          this.gotoWaypoint(home);
+        }
+      }
+    }
+
+    // 5. Auto-torch with 8s cooldown
+    if (this.store.config.autoTorch && !this.store.activeTask && !isBuilding && now - this._lastAutoTorchAt > 8000) {
       const here = bot.blockAt(bot.entity.position);
       const below = bot.blockAt(bot.entity.position.offset(0, -1, 0));
       if (here && below && here.light !== undefined && here.light <= 6 && here.name === 'air' && below.boundingBox === 'block') {
         const torch = bot.inventory.items().find((it) => it.name === 'torch');
         if (torch) {
-          this.placeTorch().catch(() => {});
+          this._lastAutoTorchAt = now;
+          this.placeTorch({ finishTask: false }).catch(() => {});
         }
       }
     }
 
-    // 3. Ambient state change events for 0ms local chatter
+    // 6. Ambient mood & state change events
     const raining = Boolean(bot.isRaining);
     if (this.store.lastRainState === false && raining) {
       this.store.emitEvent('rain_start', '天开始下雨啦');
     }
     this.store.lastRainState = raining;
 
-    const tod = Number(bot.time?.timeOfDay ?? 0);
-    const isNight = tod >= 12541 && tod <= 23458;
     if (this.store.lastNightState === false && isNight) {
       this.store.emitEvent('night_fall', '天黑啦，注意刷怪');
+      this.store.setMood('sleepy', Math.max(40, this.store.mood.energy - 10));
+    } else if (this.store.lastNightState === true && !isNight) {
+      this.store.setMood('cheerful', Math.min(100, this.store.mood.energy + 20));
     }
     this.store.lastNightState = isNight;
   }
