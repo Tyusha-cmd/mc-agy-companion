@@ -148,6 +148,7 @@ class CompanionApp:
                 "toggle_mic": self.toggle_mic,
                 "toggle_proactive": self.toggle_proactive,
                 "look_now": self.look_now,
+                "show_guide": lambda: self.show_guide(duration_ms=9500),
             }
         )
         self.tray = CompanionTray(
@@ -155,6 +156,7 @@ class CompanionApp:
                 "toggle_mic": self.toggle_mic,
                 "toggle_proactive": self.toggle_proactive,
                 "look_now": self.look_now,
+                "show_guide": lambda: self.show_guide(duration_ms=9500),
                 "set_freq_high": lambda: self._set_freq(20, "高频 20s"),
                 "set_freq_med": lambda: self._set_freq(60, "中频 60s"),
                 "set_freq_low": lambda: self._set_freq(120, "低频 120s"),
@@ -219,7 +221,27 @@ class CompanionApp:
 
     # ---------- User actions / hotkeys ----------
 
+    def show_guide(self, duration_ms: int = 9500) -> None:
+        freq_str = f"{self.cfg.proactive_interval_sec}s" if self.cfg.proactive_enabled else "已关"
+        rows = [
+            ("Alt+V", "开启 / 暂停持续语音聊天（按一次一直聊，再按静音）", "#34D399"),
+            ("Alt+X", f"开启 / 关闭主动看屏（当前 {freq_str} · 死亡与进度自动接话）", "#FBBF24"),
+            ("Alt+C", "立刻看一眼屏幕 / 打断当前 AI 语音播报", "#38BDF8"),
+            ("MC聊天框", "直接打字就能聊 · 也可口头改频率 / 模型 / 思考强度 / 声线", "#A78BFA"),
+        ]
+        badge = "默认静音" if not self.listening else "正在收音"
+        hint = f"{max(1, round(duration_ms / 1000))}秒后自动隐藏" if duration_ms > 0 else ""
+        self.hud.show_guide(
+            title="MC 陪玩搭子已就绪",
+            badge=badge,
+            hint=hint,
+            rows=rows,
+            accent="#34D399",
+            duration_ms=duration_ms,
+        )
+
     def toggle_mic(self) -> None:
+        self.hud.hide_subtitle()
         self.listening = not self.listening
         self.stt.set_listening(self.listening)
         if self.listening:
@@ -229,6 +251,7 @@ class CompanionApp:
             self._notify("🔴 已暂停收音静音（Alt+V 恢复）", chime="mic_off", color="#94A3B8")
 
     def toggle_proactive(self) -> None:
+        self.hud.hide_subtitle()
         self._set_proactive(not self.cfg.proactive_enabled)
 
     def _set_proactive(self, enabled: bool) -> None:
@@ -459,7 +482,9 @@ class CompanionApp:
             if failed_keys:
                 self._notify(f"⚠ 部分热键被占用: {failed_keys}", chime="error", color="#F59E0B")
             else:
-                self._notify("✨ MC 陪玩已就绪（默认静音）· 按 Alt+V 开始聊", chime="ping", color="#22C55E")
+                self.tts.play_chime("ping")
+                self._refresh_status()
+            self.show_guide(duration_ms=9500)
 
         self.hud.run_loop(on_ready=_on_hud_ready)
 
@@ -504,7 +529,7 @@ def run_self_test() -> int:
     hk.stop()
     print(f"SELF-TEST hotkeys: {regs}")
 
-    tray = CompanionTray({k: (lambda: None) for k in ("toggle_mic","toggle_proactive","look_now","set_freq_high","set_freq_med","set_freq_low","set_freq_off","set_model_helium_med","set_model_helium_high","set_model_hydrogen_med","set_model_neon_med","open_config","open_log","reset_session","quit")})
+    tray = CompanionTray({k: (lambda: None) for k in ("toggle_mic","toggle_proactive","look_now","show_guide","set_freq_high","set_freq_med","set_freq_low","set_freq_off","set_model_helium_med","set_model_helium_high","set_model_hydrogen_med","set_model_neon_med","open_config","open_log","reset_session","quit")})
     icon = tray.create("muted")
     assert icon is not None
     print("SELF-TEST tray: OK")

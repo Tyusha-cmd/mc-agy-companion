@@ -365,54 +365,49 @@ def _draw_radial_glow(canvas: Image.Image, cx: int, cy: int, radius: int, color_
     canvas.alpha_composite(glow, dest=(cx - radius, cy - radius))
 
 
+_AVATAR_CACHE: Image.Image | None = None
+_AVATAR_PATH = Path(__file__).resolve().parent.parent / "assets" / "avatar.png"
+
+
+def _load_avatar_image() -> Image.Image | None:
+    global _AVATAR_CACHE
+    if _AVATAR_CACHE is not None:
+        return _AVATAR_CACHE
+    if _AVATAR_PATH.exists():
+        try:
+            _AVATAR_CACHE = Image.open(_AVATAR_PATH).convert("RGBA")
+            return _AVATAR_CACHE
+        except Exception:
+            return None
+    return None
+
+
 def _draw_companion_avatar(canvas: Image.Image, x: int, y: int, size_2x: int, accent_hex: str, phase_t: float) -> None:
-    """Render an adorable pixel-styled MC emerald/companion cube avatar with glowing aura."""
+    """Render the high-craft companion avatar (assets/avatar.png) with soft radial glow & crisp rim."""
     cx = x + size_2x // 2
     cy = y + size_2x // 2
-    _draw_radial_glow(canvas, cx, cy, int(size_2x * 0.85), accent_hex, peak_alpha=90)
+    pulse = 0.5 + 0.5 * math.sin(phase_t * 2.0)
+    _draw_radial_glow(canvas, cx, cy, int(size_2x * 0.88), accent_hex, peak_alpha=int(75 + 30 * pulse))
 
-    d = ImageDraw.Draw(canvas)
-    # Rounded avatar backing tile
+    av_src = _load_avatar_image()
     r = int(size_2x * 0.24)
-    d.rounded_rectangle([x, y, x + size_2x, y + size_2x], radius=r, fill=(18, 25, 38, 245), outline=_rgba(accent_hex, 150), width=2)
+    if av_src is not None:
+        av = av_src.resize((size_2x, size_2x), Image.Resampling.LANCZOS)
+        # Ensure clean rounded alpha mask
+        mask = Image.new("L", (size_2x, size_2x), 0)
+        ImageDraw.Draw(mask).rounded_rectangle([0, 0, size_2x - 1, size_2x - 1], radius=r, fill=255)
+        av.putalpha(Image.fromarray(np.minimum(np.asarray(av.getchannel("A")), np.asarray(mask)), mode="L"))
+        canvas.alpha_composite(av, dest=(x, y))
+        d = ImageDraw.Draw(canvas)
+        d.rounded_rectangle([x, y, x + size_2x - 1, y + size_2x - 1], radius=r, outline=_rgba(accent_hex, 165), width=2)
+        d.rounded_rectangle([x + 2, y + 2, x + size_2x - 3, y + size_2x - 3], radius=max(2, r - 2), outline=(255, 255, 255, 55), width=1)
+        return
 
-    # Inner MC-style cube
-    inset = int(size_2x * 0.17)
-    bx0, by0 = x + inset, y + inset
-    bx1, by1 = x + size_2x - inset, y + size_2x - inset
-    bw = bx1 - bx0
-    bh = by1 - by0
-    cap_h = int(bh * 0.34)
-    # Dirt/obsidian warm body
-    d.rounded_rectangle([bx0, by0, bx1, by1], radius=int(size_2x * 0.08), fill=(116, 84, 62, 255))
-    # Subtle lower shading
-    d.rectangle([bx0, by0 + int(bh * 0.68), bx1, by1 - 2], fill=(88, 62, 46, 255))
-    # Emerald grass top cap with fringe
-    d.rectangle([bx0, by0, bx1, by0 + cap_h], fill=(52, 211, 153, 255))
-    d.rectangle([bx0, by0, bx1, by0 + max(2, cap_h // 3)], fill=(110, 231, 183, 255))
-    # Pixel fringe teeth
-    tooth_w = max(4, bw // 5)
-    for idx in (0, 2, 4):
-        tx0 = bx0 + idx * tooth_w
-        d.rectangle([tx0, by0 + cap_h - 1, min(bx1, tx0 + tooth_w), by0 + cap_h + int(bh * 0.10)], fill=(52, 211, 153, 255))
-    # Expressive eyes (tiny bright shimmer)
-    eye_y0 = by0 + int(bh * 0.48)
-    eye_y1 = by0 + int(bh * 0.72)
-    ew = max(4, int(bw * 0.19))
-    lx0 = bx0 + int(bw * 0.20)
-    rx0 = bx1 - int(bw * 0.20) - ew
-    d.rounded_rectangle([lx0, eye_y0, lx0 + ew, eye_y1], radius=2, fill=(248, 250, 252, 255))
-    d.rounded_rectangle([rx0, eye_y0, rx0 + ew, eye_y1], radius=2, fill=(248, 250, 252, 255))
-    # Pupils
-    pw = max(2, int(ew * 0.58))
-    d.rectangle([lx0 + ew - pw, eye_y0 + 3, lx0 + ew, eye_y1 - 2], fill=(15, 23, 42, 255))
-    d.rectangle([rx0 + ew - pw, eye_y0 + 3, rx0 + ew, eye_y1 - 2], fill=(15, 23, 42, 255))
-    # Subtle animated blush / tiny smile
-    sw_px = max(4, int(bw * 0.24))
-    sx0 = cx - sw_px // 2
-    sy = by0 + int(bh * 0.80)
-    glow_a = int(175 + 75 * (0.5 + 0.5 * math.sin(phase_t * 2.0)))
-    d.rounded_rectangle([sx0, sy, sx0 + sw_px, sy + max(3, int(bh * 0.08))], radius=2, fill=(251, 191, 36, glow_a))
+    # Minimal fallback if assets/avatar.png hasn't been generated yet
+    d = ImageDraw.Draw(canvas)
+    d.rounded_rectangle([x, y, x + size_2x, y + size_2x], radius=r, fill=(18, 25, 38, 245), outline=_rgba(accent_hex, 150), width=2)
+    inner_r = int(size_2x * 0.22)
+    d.ellipse([cx - inner_r, cy - inner_r, cx + inner_r, cy + inner_r], fill=_rgba(accent_hex, 235))
 
 
 def _draw_equalizer(draw: ImageDraw.ImageDraw, x0: int, cy: int, color_hex: str, phase_t: float, bar_w: int = 6, gap: int = 5, max_h: int = 28) -> int:
@@ -677,6 +672,109 @@ def render_subtitle_card(
     return canvas.resize((card_w + SHADOW_PAD * 2, card_h + SHADOW_PAD * 2), Image.Resampling.LANCZOS)
 
 
+def render_guide_card(
+    title: str = "MC 陪玩搭子已就绪",
+    badge: str = "默认静音",
+    hint: str = "9秒后自动隐藏",
+    rows: list[tuple[str, str, str]] | None = None,
+    accent_hex: str = "#34D399",
+    phase_t: float = 1.0,
+) -> Image.Image:
+    """Render a sleek frosted-glass startup quick-start guide card with keycap badges."""
+    if rows is None:
+        rows = [
+            ("Alt+V", "开启 / 暂停持续语音聊天（按一次一直聊，再按静音）", "#34D399"),
+            ("Alt+X", "开启 / 关闭主动看屏（高频 20s · 死亡与进度自动接话）", "#FBBF24"),
+            ("Alt+C", "立刻看一眼屏幕 / 打断当前 AI 语音播报", "#38BDF8"),
+            ("MC聊天框", "直接打字就能聊 · 也可口头改频率 / 模型 / 思考强度 / 声线", "#A78BFA"),
+        ]
+
+    f_title = _load_font(True, 14 * SS)
+    f_badge = _load_font(True, 10 * SS)
+    f_hint = _load_font(False, 10 * SS)
+    f_key = _load_font(True, 10 * SS)
+    f_desc = _load_font(False, 12 * SS)
+
+    pad_l = 22 * SS
+    pad_r = 24 * SS
+    avatar_sz = 42 * SS
+    header_h = 52 * SS
+    row_h = 30 * SS
+    key_col_w = max(_text_width(f_key, k) + 20 * SS for k, _, _ in rows)
+    key_col_w = max(key_col_w, 72 * SS)
+
+    max_desc_w = max(_text_width(f_desc, desc) for _, desc, _ in rows)
+    title_w = _text_width(f_title, title)
+    badge_w = _text_width(f_badge, badge) + 16 * SS if badge else 0
+    hint_w = _text_width(f_hint, hint) if hint else 0
+
+    header_need = avatar_sz + 14 * SS + title_w + (10 * SS + badge_w if badge else 0) + (28 * SS + hint_w if hint else 0)
+    rows_need = key_col_w + 14 * SS + max_desc_w
+    card_w = max(460, min(680, int(math.ceil((pad_l + max(header_need, rows_need) + pad_r) / SS))))
+    card_h = int(math.ceil((16 * SS + header_h + 10 * SS + len(rows) * row_h + 16 * SS) / SS))
+
+    canvas, cx0, cy0 = _make_glass_card(
+        card_w,
+        card_h,
+        radius=20,
+        accent_hex=accent_hex,
+        rim_alpha=145,
+        top_rgb=(17, 25, 38),
+        top_a=230,
+        bot_rgb=(9, 13, 21),
+        bot_a=244,
+        shadow_alpha=165,
+        shadow_blur=13,
+        ambient_glow=True,
+    )
+
+    # Avatar + header row
+    av_x = cx0 + pad_l
+    av_y = cy0 + 16 * SS + (header_h - avatar_sz) // 2
+    _draw_companion_avatar(canvas, av_x, av_y, avatar_sz, accent_hex, phase_t)
+
+    d = ImageDraw.Draw(canvas)
+    hx = av_x + avatar_sz + 14 * SS
+    hy = cy0 + 16 * SS + header_h // 2
+
+    d.text((hx, hy), title, font=f_title, fill=(248, 250, 252, 255), anchor="lm")
+    bx = hx + title_w + 10 * SS
+    if badge:
+        bh = 20 * SS
+        d.rounded_rectangle(
+            [bx, hy - bh // 2, bx + badge_w, hy + bh // 2],
+            radius=bh // 2,
+            fill=_rgba(accent_hex, 38),
+            outline=_rgba(accent_hex, 110),
+            width=1,
+        )
+        d.text((bx + badge_w / 2, hy), badge, font=f_badge, fill=_rgba(accent_hex, 255), anchor="mm")
+
+    if hint:
+        d.text((cx0 + card_w * SS - pad_r, hy), hint, font=f_hint, fill=(148, 163, 184, 215), anchor="rm")
+
+    # Subtle hairline divider
+    div_y = cy0 + 16 * SS + header_h + 2 * SS
+    d.line([(cx0 + pad_l, div_y), (cx0 + card_w * SS - pad_r, div_y)], fill=(255, 255, 255, 24), width=1)
+
+    # Keycap shortcut rows
+    ry0 = div_y + 10 * SS
+    kh = 22 * SS
+    for idx, (key_txt, desc_txt, k_accent) in enumerate(rows):
+        ry = ry0 + idx * row_h + row_h // 2
+        d.rounded_rectangle(
+            [cx0 + pad_l, ry - kh // 2, cx0 + pad_l + key_col_w, ry + kh // 2],
+            radius=6 * SS,
+            fill=_rgba(k_accent, 34),
+            outline=_rgba(k_accent, 130),
+            width=1,
+        )
+        d.text((cx0 + pad_l + key_col_w / 2, ry), key_txt, font=f_key, fill=_rgba(k_accent, 255), anchor="mm")
+        d.text((cx0 + pad_l + key_col_w + 14 * SS, ry), desc_txt, font=f_desc, fill=(226, 232, 240, 245), anchor="lm")
+
+    return canvas.resize((card_w + SHADOW_PAD * 2, card_h + SHADOW_PAD * 2), Image.Resampling.LANCZOS)
+
+
 # ---------------- Win32 Layered Popup Window Wrapper ----------------
 
 def _rgba_to_premultiplied_bgra(img: Image.Image) -> tuple[bytes, int, int]:
@@ -842,6 +940,7 @@ class CompanionHUD:
         self._sub_start = 0.0
         self._sub_dur_s = 0.0
         self._sub_visible = False
+        self._sub_is_guide = False
         self._sub_img_cache: Image.Image | None = None
         self._last_sub_anim = 0.0
 
@@ -893,6 +992,17 @@ class CompanionHUD:
         duration_ms: int = 5500,
     ) -> None:
         self._q.put(("subtitle", (text, speaker, accent, hint, duration_ms)))
+
+    def show_guide(
+        self,
+        title: str = "MC 陪玩搭子已就绪",
+        badge: str = "默认静音",
+        hint: str = "9秒后自动隐藏",
+        rows: list[tuple[str, str, str]] | None = None,
+        accent: str = "#34D399",
+        duration_ms: int = 9500,
+    ) -> None:
+        self._q.put(("guide", (title, badge, hint, rows, accent, duration_ms)))
 
     def hide_subtitle(self) -> None:
         self._q.put(("hide_subtitle", ()))
@@ -978,10 +1088,23 @@ class CompanionHUD:
                 self._sub_start = now
                 self._sub_dur_s = dur_ms / 1000.0 if dur_ms > 0 else 0.0
                 self._sub_visible = True
+                self._sub_is_guide = False
                 self._sub_img_cache = None
                 self._last_sub_anim = 0.0
+            elif kind == "guide":
+                title, badge, hint, rows, accent, dur_ms = args
+                self._sub_img_cache = render_guide_card(
+                    title=title, badge=badge, hint=hint, rows=rows, accent_hex=accent, phase_t=now - self._t0
+                )
+                self._sub_start = now
+                self._sub_dur_s = dur_ms / 1000.0 if dur_ms > 0 else 0.0
+                self._sub_visible = True
+                self._sub_is_guide = True
+                self._sub_hint = ""
+                self._last_sub_anim = now
             elif kind == "hide_subtitle":
                 self._sub_visible = False
+                self._sub_is_guide = False
                 self._sub_img_cache = None
                 if self._win_sub:
                     self._win_sub.hide()
@@ -1047,7 +1170,9 @@ class CompanionHUD:
                 self._sub_visible = False
                 self._sub_img_cache = None
             else:
-                need_re = self._sub_img_cache is None or (bool(self._sub_hint) and now - self._last_sub_anim >= 0.08)
+                need_re = self._sub_img_cache is None or (
+                    not self._sub_is_guide and bool(self._sub_hint) and now - self._last_sub_anim >= 0.08
+                )
                 if need_re:
                     max_card_w = min(900, int(self._screen_w * 0.56))
                     self._sub_img_cache = render_subtitle_card(
@@ -1152,6 +1277,25 @@ def render_preview_png(output_path: Path) -> Path:
     )
     scene.alpha_composite(sub, dest=((W - sub.width) // 2, H - sub.height - 96))
 
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    scene.convert("RGB").save(output_path, format="PNG")
+    return output_path
+
+
+def render_guide_preview_png(output_path: Path) -> Path:
+    """Render a 1280x720 preview of the Startup Quick-Start Guide Card."""
+    W, H = 1280, 720
+    yy, _ = np.mgrid[0:H, 0:W].astype(np.float32)
+    t = yy / float(H)
+    r = np.clip(18 + 30 * t - 10 * (t ** 2), 0, 255)
+    g = np.clip(26 + 44 * t - 16 * (t ** 2), 0, 255)
+    b = np.clip(48 + 38 * t - 22 * (t ** 2), 0, 255)
+    bg = np.stack([r, g, b, np.full((H, W), 255.0)], axis=-1).astype(np.uint8)
+    scene = Image.fromarray(bg, mode="RGBA")
+    pill = render_status_capsule("已静音", "高频 20s", "Helium · Med", "muted", "#64748B", phase_t=0.0)
+    scene.alpha_composite(pill, dest=(W - pill.width - 8, 6))
+    guide = render_guide_card()
+    scene.alpha_composite(guide, dest=((W - guide.width) // 2, H - guide.height - 96))
     output_path.parent.mkdir(parents=True, exist_ok=True)
     scene.convert("RGB").save(output_path, format="PNG")
     return output_path

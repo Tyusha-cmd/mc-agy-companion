@@ -1,37 +1,58 @@
-"""System tray icon and fallback menu using pystray."""
+"""System tray icon (uses assets/icon.png with crisp status dot badge) and fallback menu."""
 
 from __future__ import annotations
 
 import threading
+from pathlib import Path
 from typing import Callable
 
 import pystray
 from PIL import Image, ImageDraw
 
+ROOT_DIR = Path(__file__).resolve().parent.parent
+ICON_PNG_PATH = ROOT_DIR / "assets" / "icon.png"
 
-def make_status_image(state: str = "muted", size: int = 64) -> Image.Image:
-    """Create a crisp Minecraft-inspired companion cube icon colored by state."""
+_BASE_ICON_CACHE: Image.Image | None = None
+
+
+def _load_base_icon(size: int = 64) -> Image.Image:
+    global _BASE_ICON_CACHE
+    if ICON_PNG_PATH.exists():
+        try:
+            if _BASE_ICON_CACHE is None:
+                _BASE_ICON_CACHE = Image.open(ICON_PNG_PATH).convert("RGBA")
+            return _BASE_ICON_CACHE.resize((size, size), Image.Resampling.LANCZOS).copy()
+        except Exception:
+            pass
+    # Fallback rounded badge if icon.png is missing
     img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
+    d.rounded_rectangle([2, 2, size - 3, size - 3], radius=14, fill=(20, 26, 40, 255), outline=(56, 189, 248, 255), width=4)
+    d.ellipse([size // 4, size // 4, size * 3 // 4, size * 3 // 4], fill=(52, 211, 153, 255))
+    return img
 
-    # Background rounded badge
+
+def make_status_image(state: str = "muted", size: int = 64) -> Image.Image:
+    """Return high-craft app icon with a crisp bottom-right live status dot badge."""
+    img = _load_base_icon(size)
+    d = ImageDraw.Draw(img)
     accent = {
-        "muted": (100, 116, 139),      # slate
-        "listening": (34, 197, 94),    # emerald green
-        "thinking": (234, 179, 8),     # gold
-        "speaking": (56, 189, 248),    # sky blue
-    }.get(state, (100, 116, 139))
+        "muted": (100, 116, 139, 255),      # slate
+        "listening": (34, 197, 94, 255),    # emerald green
+        "thinking": (251, 191, 36, 255),    # warm gold
+        "speaking": (56, 189, 248, 255),    # sky blue
+    }.get(state, (100, 116, 139, 255))
 
-    d.rounded_rectangle([2, 2, size - 3, size - 3], radius=12, fill=(24, 28, 36, 255), outline=(*accent, 255), width=4)
-    # Grass-block top cap
-    d.rectangle([14, 16, size - 15, 28], fill=(*accent, 255))
-    # Dirt/stone body
-    d.rectangle([14, 28, size - 15, size - 15], fill=(120, 88, 62, 255))
-    # Cute companion eyes
-    d.rectangle([22, 34, 28, 42], fill=(248, 250, 252, 255))
-    d.rectangle([size - 29, 34, size - 23, 42], fill=(248, 250, 252, 255))
-    d.rectangle([24, 36, 27, 41], fill=(15, 23, 42, 255))
-    d.rectangle([size - 27, 36, size - 24, 41], fill=(15, 23, 42, 255))
+    dot_d = max(16, int(size * 0.34))
+    pad = max(1, int(size * 0.03))
+    x1 = size - pad
+    y1 = size - pad
+    x0 = x1 - dot_d
+    y0 = y1 - dot_d
+    # Dark outer ring for sharp contrast over taskbar & icon artwork
+    ring = max(2, int(size * 0.05))
+    d.ellipse([x0 - ring, y0 - ring, x1 + ring, y1 + ring], fill=(15, 20, 32, 255))
+    d.ellipse([x0, y0, x1, y1], fill=accent)
     return img
 
 
@@ -46,6 +67,7 @@ class CompanionTray:
             pystray.MenuItem("切换收音 (Alt+V)", lambda: self.actions["toggle_mic"]()),
             pystray.MenuItem("切换主动看屏 (Alt+X)", lambda: self.actions["toggle_proactive"]()),
             pystray.MenuItem("立刻看屏 / 打断 (Alt+C)", lambda: self.actions["look_now"]()),
+            pystray.MenuItem("显示快捷键提示", lambda: self.actions["show_guide"]()),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem(
                 "主动频率",
