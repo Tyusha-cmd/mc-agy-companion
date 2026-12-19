@@ -41,13 +41,18 @@ class VoiceListener:
         on_barge_in: Callable[[], None],
         is_tts_speaking: Callable[[], bool],
         num_threads: int = 4,
+        get_last_tts_end: Callable[[], float] | None = None,
     ) -> None:
         self.sense_voice_dir = sense_voice_dir
         self.vad_model_path = vad_model_path
         self.on_utterance = on_utterance
         self.on_barge_in = on_barge_in
         self.is_tts_speaking = is_tts_speaking
+        self.get_last_tts_end = get_last_tts_end or (lambda: 0.0)
         self.num_threads = num_threads
+        self.mic_ready = False
+        self.mic_device = ""
+        self.last_error = ""
 
         self._recognizer: sherpa_onnx.OfflineRecognizer | None = None
         self._vad: sherpa_onnx.VoiceActivityDetector | None = None
@@ -127,7 +132,8 @@ class VoiceListener:
     def _run(self) -> None:
         try:
             self.ensure_loaded()
-        except Exception:
+        except Exception as e:
+            self.last_error = f"语音模型加载失败: {e}"
             return
 
         def _callback(indata, frames, time_info, status):
@@ -139,58 +145,86 @@ class VoiceListener:
             except queue.Full:
                 pass
 
-        try:
-            stream = sd.InputStream(
-                samplerate=SAMPLE_RATE,
-                channels=1,
-                dtype="float32",
-                blocksize=BLOCK_SIZE,
-                callback=_callback,
-            )
-            stream.start()
-        except Exception:
-            return
-
-        assert self._vad is not None
-        try:
-            while not self._stop_event.is_set():
+        while not self._stop_event.is_set():
+            stream = None
+            try:
                 try:
-                    block = self._audio_q.get(timeout=0.1)
-                except queue.Empty:
-                    continue
-                if not self._listening:
-                    continue
-
-                rms = float(np.sqrt(np.mean(block * block)))
-                # While TTS is speaking, require stronger RMS to reduce speaker echo self-triggering
-                if self.is_tts_speaking():
-                    if rms < 0.045:
-                        continue
-                    now = time.monotonic()
-                    if now - self._last_barge_in > 0.8:
-                        self._last_barge_in = now
-                        self.on_barge_in()
-
-                self._vad.accept_waveform(block)
-                while not self._vad.empty():
-                    seg = self._vad.front
-                    samples = np.asarray(seg.samples, dtype=np.float32)
-                    self._vad.pop()
-                    if samples.size < int(SAMPLE_RATE * 0.25):
-                        continue
-                    text, emotion, _ms = self.transcribe_samples(samples)
-                    # Filter tiny noise fillers
-                    if len(text.strip("。，！？.,!? ")) < 1:
-                        continue
-                    if text.strip() in ("嗯", "啊", "哦", "呃"):
-                        continue
+                    dev_info = sd.query_devices(kind="input")
+                    self.mic_device = str(dev_info.get("name") or "") if isinstance(dev_info, dict) else ""
+                except Exception:
+                    self.mic_device = ""
+                stream = sd.InputStream(
+                    samplerate=SAMPLE_RATE,
+                    channels=1,
+                    dtype="float32",
+                    blocksize=BLOCK_SIZE,
+                    callback=_callback,
+                )
+                stream.start()
+                self.mic_ready = True
+                self.last_error = ""
+            except Exception as e:
+                self.mic_ready = False
+                self.last_error = f"麦克风打开失败，3 秒后重试: {e}"
+                if stream is not None:
                     try:
-                        self.on_utterance(text, emotion)
+                        stream.close()
                     except Exception:
                         pass
-        finally:
+                self._stop_event.wait(3.0)
+                continue
+
+            assert self._vad is not None
             try:
-                stream.stop()
-                stream.close()
-            except Exception:
-                pass
+                while not self._stop_event.is_set():
+                    try:
+                        block = self._audio_q.get(timeout=0.1)
+                    except queue.Empty:
+                        continue
+                    if not self._listening:
+                        continue
+
+                    # Post-TTS 0.35s echo guard so speaker tail reverb doesn't self-trigger
+                    last_end = self.get_last_tts_end()
+                    if last_end and (time.monotonic() - last_end) < 0.35 and not self.is_tts_speaking():
+                        continue
+
+                    rms = float(np.sqrt(np.mean(block * block)))
+                    # While TTS is speaking, require stronger RMS to reduce speaker echo self-triggering
+                    if self.is_tts_speaking():
+                        if rms < 0.045:
+                            continue
+                        now = time.monotonic()
+                        if now - self._last_barge_in > 0.8:
+                            self._last_barge_in = now
+                            self.on_barge_in()
+
+                    self._vad.accept_waveform(block)
+                    while not self._vad.empty():
+                        seg = self._vad.front
+                        samples = np.asarray(seg.samples, dtype=np.float32)
+                        self._vad.pop()
+                        if samples.size < int(SAMPLE_RATE * 0.25):
+                            continue
+                        text, emotion, _ms = self.transcribe_samples(samples)
+                        if len(text.strip("。，！？.,!? ")) < 1:
+                            continue
+                        if text.strip() in ("嗯", "啊", "哦", "呃"):
+                            continue
+                        try:
+                            self.on_utterance(text, emotion)
+                        except Exception:
+                            pass
+            except Exception as e:
+                self.last_error = f"录音流中断，3 秒后重试: {e}"
+                self.mic_ready = False
+            finally:
+                if stream is not None:
+                    try:
+                        stream.stop()
+                        stream.close()
+                    except Exception:
+                        pass
+            if not self._stop_event.is_set():
+                self._stop_event.wait(3.0)
+        self.mic_ready = False

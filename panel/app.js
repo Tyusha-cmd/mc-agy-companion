@@ -156,6 +156,7 @@ function switchTab(name) {
   document.querySelectorAll('.tab-btn').forEach((b) => b.classList.toggle('active', b.dataset.tab === name));
   document.querySelectorAll('.tab-pane').forEach((p) => p.classList.toggle('active', p.id === `tab-${name}`));
   if (name === 'logs') loadLogs();
+  if (name === 'builder') loadSchematics(false);
 }
 
 // ==================== Rendering ====================
@@ -369,11 +370,15 @@ function renderState(s) {
     feed.scrollTop = feed.scrollHeight;
   }
 
-  // LAN / ViaProxy / Telemetry
+  // LAN / ViaProxy / Telemetry (Bug #6: auto-sync detected LAN port into input when not focused)
   const lanPill = document.getElementById('lan-detect-pill');
   if (s.detected_lan_port) {
-    lanPill.textContent = `已自动发现局域网端口 ${s.detected_lan_port}`;
+    lanPill.textContent = `已发现局域网端口 ${s.detected_lan_port}（点击应用）`;
     lanPill.className = 'pill ok';
+    const portInp = document.getElementById('cfg-bot-port');
+    if (portInp && document.activeElement !== portInp && Number(portInp.value) === 25565) {
+      portInp.value = String(s.detected_lan_port);
+    }
   } else {
     lanPill.textContent = '未检测到局域网开放（可手填端口）';
     lanPill.className = 'pill soft';
@@ -389,6 +394,341 @@ function renderState(s) {
     : '等待首次对话遥测…';
   document.getElementById('usage-mini').textContent = usageTxt;
   document.getElementById('telemetry-line').textContent = usageTxt;
+
+  // v3.0 Build progress & checkpoint banner
+  renderBuildStatus(bot.buildStatus || null, s.build_checkpoint || null);
+  renderDiagnostics(s);
+}
+
+// ==================== v3.0 Blueprint & Schematic Builder ====================
+
+let schCatalogLoaded = false;
+let currentBp = null; // { source, id, rotation, summary, layer }
+let layerMeta = null; // { cellSize, ox, oz, cells }
+
+function applyDetectedLanPort() {
+  if (!stateCache?.detected_lan_port) return;
+  document.getElementById('cfg-bot-port').value = String(stateCache.detected_lan_port);
+  saveBotConfig();
+}
+
+function renderDiagnostics(s) {
+  const grid = document.getElementById('diag-grid');
+  if (!grid) return;
+  const env = s.env || {};
+  const cfg = s.config || {};
+  const bot = s.bot || {};
+  const cards = [
+    ['AGY 主脑', `${s.model_label || 'Helium'} ${s.effort_label || 'Med'}`, 'ok'],
+    ['麦克风输入', env.mic_error ? env.mic_error : (env.mic_ready ? (env.mic_device || '已就绪') : '静音待机中'), env.mic_error ? 'err' : (env.mic_ready ? 'ok' : 'warn')],
+    ['CPM 3D 模组', env.cpm_installed ? (env.cpm_filename || '已安装') : '未安装', env.cpm_installed ? 'ok' : 'warn'],
+    ['ViaProxy 3.5.1', env.viaproxy?.ready ? 'Java + JAR 就绪' : '缺少 JAR 或 Java', env.viaproxy?.ready ? 'ok' : 'err'],
+    ['Mineflayer 依赖', env.bot_deps_installed ? '已安装 (零额外物品)' : '未安装', env.bot_deps_installed ? 'ok' : 'err'],
+    ['本地投影数量', `${env.schematics_count ?? 0} 个文件`, 'ok'],
+    ['智能看屏模式', { smart: bot.connected ? '联机已省流停屏' : '离线看屏中', always: '始终看屏', off: '已关闭' }[cfg.vision_mode || 'smart'], 'ok'],
+    ['实体连接状态', bot.connected ? `在线 (${bot.username})` : (bot.lastError || '未连接'), bot.connected ? 'ok' : (bot.lastError ? 'err' : 'warn')],
+  ];
+  grid.innerHTML = cards.map(([k, v, cls]) => `<div class="diag-item ${cls}"><span>${esc(k)}</span><strong title="${esc(v)}">${esc(v)}</strong></div>`).join('');
+}
+
+function renderBuildStatus(bs, ckpt) {
+  const banner = document.getElementById('build-checkpoint-banner');
+  if (banner) {
+    const showCkpt = ckpt && (!bs || ['idle', 'cancelled', 'done'].includes(bs.status));
+    banner.classList.toggle('hidden', !showCkpt);
+    if (showCkpt) {
+      document.getElementById('ckpt-title').textContent = `发现未完成建造：「${ckpt.name}」`;
+      document.getElementById('ckpt-desc').textContent = `已保存至 ${ckpt.startIndex}/${ckpt.totalBlocks} 块，点击可断点续建`;
+    }
+  }
+  const pill = document.getElementById('build-state-pill');
+  if (!pill) return;
+  const statusMap = {
+    idle: ['空闲', 'soft'],
+    building: ['施工中', 'ok'],
+    paused: ['已暂停', 'warn'],
+    missing_materials: ['缺材料暂停', 'warn'],
+    done: ['建造完成', 'ok'],
+    cancelled: ['已取消', 'soft'],
+    error: ['建造出错', 'warn'],
+  };
+  const st = bs?.status || 'idle';
+  const [lbl, cls] = statusMap[st] || [st, 'soft'];
+  pill.textContent = lbl;
+  pill.className = 'pill ' + cls;
+
+  const total = Number(bs?.totalBlocks || 0);
+  const idx = Number(bs?.currentIndex || 0);
+  const pct = total > 0 ? Math.min(100, Math.round((idx / total) * 100)) : 0;
+  document.getElementById('bld-prog-bar').style.width = `${pct}%`;
+  document.getElementById('bld-prog-pct').textContent = `${pct}%`;
+  document.getElementById('bld-prog-text').textContent = bs?.lastMessage || (total > 0 ? `第 ${(bs.currentLayer || 0) + 1}/${bs.totalLayers || 1} 层 · ${idx}/${total} 块` : '等待开始施工');
+}
+
+async function loadSchematics(force = false) {
+  if (schCatalogLoaded && !force) return;
+  try {
+    const d = await api('/api/schematics');
+    schCatalogLoaded = true;
+    const filesEl = document.getElementById('sch-files-list');
+    const files = d.files || [];
+    filesEl.innerHTML = files.length
+      ? files.map((f) => `
+          <button class="bp-item" data-bp="${esc(f.id)}" onclick="selectBlueprint('${esc(f.source)}','${esc(f.id)}')">
+            <strong>${esc(f.name)}</strong>
+            <span>${esc(f.kind)} · ${f.size_kb} KB</span>
+          </button>
+        `).join('')
+      : '<div class="empty-tip">暂未扫描到投影文件，可拖入 .litematic 或使用上方 AI 生成</div>';
+
+    const presetsEl = document.getElementById('sch-presets-list');
+    presetsEl.innerHTML = (d.presets || []).map((p) => `
+      <button class="bp-item" data-bp="${esc(p.id)}" onclick="selectBlueprint('preset','${esc(p.id)}')">
+        <strong>${esc(p.name)}</strong>
+        <span>${esc(p.category)} · ${p.size.x}×${p.size.y}×${p.size.z} · ${p.total_blocks} 块</span>
+      </button>
+    `).join('');
+
+    if (!currentBp && files.length) {
+      selectBlueprint(files[0].source, files[0].id);
+    } else if (!currentBp && (d.presets || []).length) {
+      selectBlueprint('preset', d.presets[0].id);
+    }
+  } catch (e) {
+    toast('读取投影列表失败：' + e.message, true);
+  }
+}
+
+async function selectBlueprint(source, id, rotation = 0) {
+  document.querySelectorAll('.bp-item').forEach((b) => b.classList.toggle('active', b.dataset.bp === id));
+  document.querySelectorAll('.rot-group .seg-btn').forEach((b) => b.classList.toggle('active', Number(b.dataset.rot) === rotation));
+  try {
+    const out = await api('/api/schematics/inspect', {
+      method: 'POST',
+      body: JSON.stringify({ source, id, rotation, y: 0 }),
+    });
+    const bp = out.blueprint;
+    currentBp = { source, id, rotation, summary: bp, layer: bp.layer_slice };
+    document.getElementById('bp-title').textContent = bp.name;
+    document.getElementById('bp-meta').textContent = bp.description || `${bp.author ? '作者 ' + bp.author + ' · ' : ''}${bp.source === 'preset' ? '内置已校验蓝图' : '投影文件'}`;
+    document.getElementById('bp-size-pill').textContent = `${bp.size.x} × ${bp.size.y} × ${bp.size.z}`;
+    document.getElementById('bp-block-count').textContent = `共 ${bp.total_blocks} 块`;
+
+    const warnEl = document.getElementById('bp-warn-line');
+    if (bp.entity_count > 0 || bp.tile_entity_count > 0) {
+      warnEl.classList.remove('hidden');
+      warnEl.textContent = `提示：含 ${bp.tile_entity_count || 0} 个方块实体（箱子/漏斗/熔炉）与 ${bp.entity_count || 0} 个实体（矿车/盔甲架等实体需手动补放）`;
+    } else {
+      warnEl.classList.add('hidden');
+    }
+
+    const slider = document.getElementById('layer-slider');
+    slider.max = Math.max(0, (bp.size.y || 1) - 1);
+    slider.value = 0;
+    document.getElementById('layer-label').textContent = `Y 层：1 / ${Math.max(1, bp.size.y || 1)}`;
+    drawLayerCanvas(bp.layer_slice);
+
+    const mats = bp.materials || [];
+    document.getElementById('bp-materials').innerHTML = mats.length
+      ? mats.map((m) => `<span class="mat-chip">${esc(m.zh)}<b>×${m.count}</b></span>`).join('')
+      : '<div class="empty-tip">无材料需求</div>';
+  } catch (e) {
+    toast('解析蓝图失败：' + e.message, true);
+  }
+}
+
+function setBpRotation(deg) {
+  if (!currentBp) return;
+  selectBlueprint(currentBp.source, currentBp.id, deg);
+}
+
+let layerTimer = null;
+function onLayerSliderChange(yVal) {
+  if (!currentBp) return;
+  const y = Number(yVal);
+  const total = Math.max(1, currentBp.summary?.size?.y || 1);
+  document.getElementById('layer-label').textContent = `Y 层：${y + 1} / ${total}`;
+  clearTimeout(layerTimer);
+  layerTimer = setTimeout(async () => {
+    try {
+      const out = await api('/api/schematics/layer', {
+        method: 'POST',
+        body: JSON.stringify({ source: currentBp.source, id: currentBp.id, rotation: currentBp.rotation, y }),
+      });
+      currentBp.layer = out.layer;
+      drawLayerCanvas(out.layer);
+    } catch {}
+  }, 60);
+}
+
+function drawLayerCanvas(layer) {
+  const cv = document.getElementById('layer-canvas');
+  if (!cv || !layer) return;
+  const ctx = cv.getContext('2d');
+  const W = cv.width, H = cv.height;
+  ctx.fillStyle = '#070c1a';
+  ctx.fillRect(0, 0, W, H);
+  const bw = Math.max(1, layer.width || 1);
+  const bd = Math.max(1, layer.depth || 1);
+  const pad = 16;
+  const cell = Math.max(3, Math.min(28, Math.floor(Math.min((W - pad * 2) / bw, (H - pad * 2) / bd))));
+  const ox = Math.floor((W - bw * cell) / 2);
+  const oz = Math.floor((H - bd * cell) / 2);
+
+  ctx.strokeStyle = 'rgba(255,255,255,0.08)';
+  ctx.lineWidth = 1;
+  ctx.strokeRect(ox - 0.5, oz - 0.5, bw * cell + 1, bd * cell + 1);
+
+  // Subtle blueprint footprint ghost silhouette for overall context
+  if (layer.footprint && layer.footprint.length) {
+    ctx.fillStyle = 'rgba(148, 163, 184, 0.14)';
+    for (const [fx, fz] of layer.footprint) {
+      ctx.fillRect(ox + fx * cell, oz + fz * cell, Math.max(1, cell - (cell > 5 ? 1 : 0)), Math.max(1, cell - (cell > 5 ? 1 : 0)));
+    }
+  }
+
+  for (const c of layer.cells || []) {
+    const [x, z, col] = c;
+    ctx.fillStyle = col || '#64748b';
+    ctx.fillRect(ox + x * cell, oz + z * cell, Math.max(1, cell - (cell > 5 ? 1 : 0)), Math.max(1, cell - (cell > 5 ? 1 : 0)));
+  }
+  layerMeta = { cell, ox, oz, cells: layer.cells || [] };
+  if (!(layer.cells || []).length) {
+    ctx.fillStyle = '#64748b';
+    ctx.font = '13px Microsoft YaHei UI, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('该层全为空空气', W / 2, H / 2);
+  }
+}
+
+function initLayerHoverAndDrop() {
+  const cv = document.getElementById('layer-canvas');
+  const tip = document.getElementById('layer-tooltip');
+  if (cv && tip) {
+    cv.addEventListener('mousemove', (e) => {
+      if (!layerMeta) return;
+      const rect = cv.getBoundingClientRect();
+      const mx = ((e.clientX - rect.left) / rect.width) * cv.width;
+      const my = ((e.clientY - rect.top) / rect.height) * cv.height;
+      const gx = Math.floor((mx - layerMeta.ox) / layerMeta.cell);
+      const gz = Math.floor((my - layerMeta.oz) / layerMeta.cell);
+      const hit = layerMeta.cells.find((c) => c[0] === gx && c[1] === gz);
+      if (hit) {
+        tip.textContent = `(${gx}, ${gz}) ${hit[3]}`;
+        tip.classList.remove('hidden');
+      } else {
+        tip.classList.add('hidden');
+      }
+    });
+    cv.addEventListener('mouseleave', () => tip.classList.add('hidden'));
+  }
+
+  const dz = document.getElementById('drop-zone');
+  if (dz) {
+    dz.addEventListener('dragover', (e) => { e.preventDefault(); dz.classList.add('drag'); });
+    dz.addEventListener('dragleave', () => dz.classList.remove('drag'));
+    dz.addEventListener('drop', (e) => {
+      e.preventDefault();
+      dz.classList.remove('drag');
+      if (e.dataTransfer?.files?.[0]) uploadSchematicFile(e.dataTransfer.files[0]);
+    });
+  }
+}
+
+async function uploadSchematicFile(file) {
+  if (!file) return;
+  const buf = await file.arrayBuffer();
+  const bytes = new Uint8Array(buf);
+  let bin = '';
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  try {
+    toast(`正在解析 ${file.name}…`);
+    const out = await api('/api/schematics/upload', {
+      method: 'POST',
+      body: JSON.stringify({ filename: file.name, content_b64: btoa(bin) }),
+    });
+    toast(out.message || '上传成功');
+    await loadSchematics(true);
+    if (out.blueprint?.id) selectBlueprint(out.blueprint.source, out.blueprint.id);
+  } catch (e) {
+    toast('上传失败：' + e.message, true);
+  }
+}
+
+async function generateAiBlueprint() {
+  const inp = document.getElementById('nl-arch-input');
+  const desc = inp.value.trim();
+  if (!desc) return toast('请先输入建筑描述', true);
+  const btn = document.getElementById('btn-nl-gen');
+  btn.disabled = true;
+  btn.textContent = '生成中…';
+  try {
+    const out = await api('/api/schematics/generate', {
+      method: 'POST',
+      body: JSON.stringify({ description: desc }),
+    });
+    toast(out.message || '蓝图生成成功');
+    inp.value = '';
+    await loadSchematics(true);
+    if (out.blueprint?.id) selectBlueprint(out.blueprint.source, out.blueprint.id);
+  } catch (e) {
+    toast('生成失败：' + e.message, true);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '生成';
+  }
+}
+
+async function startBuildCurrent() {
+  if (!currentBp) return toast('请先选择要建造的蓝图', true);
+  const anchor = document.getElementById('bld-anchor').value;
+  const mode = document.getElementById('bld-mode').value;
+  const consumeMaterials = document.getElementById('bld-consume').checked;
+  const delayMs = Number(document.getElementById('bld-speed').value || 120);
+  const origin = {
+    x: Number(document.getElementById('bld-x').value || 0),
+    y: Number(document.getElementById('bld-y').value || 64),
+    z: Number(document.getElementById('bld-z').value || 0),
+  };
+  try {
+    const out = await api('/api/build/start', {
+      method: 'POST',
+      body: JSON.stringify({
+        source: currentBp.source,
+        id: currentBp.id,
+        rotation: currentBp.rotation,
+        anchor,
+        origin,
+        mode,
+        consumeMaterials,
+        delayMs,
+      }),
+    });
+    toast(out.message || '已下发建造任务！');
+    await refreshState();
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
+async function buildCmd(cmd) {
+  try {
+    const out = await api(`/api/build/${cmd}`, { method: 'POST', body: '{}' });
+    toast(out.message || '已执行');
+    await refreshState();
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
+async function resumeBuildCheckpoint() {
+  try {
+    const out = await api('/api/build/resume_checkpoint', { method: 'POST', body: '{}' });
+    toast(out.message || '已从断点恢复建造');
+    await refreshState();
+  } catch (e) {
+    toast(e.message, true);
+  }
 }
 
 // ==================== Actions ====================
@@ -584,6 +924,7 @@ async function setupComponent(kind) {
 
 (async () => {
   initStageDrag();
+  initLayerHoverAndDrop();
   render3DSkin('mint_3d');
   const reqTab = new URLSearchParams(location.search).get('tab');
   if (reqTab) switchTab(reqTab);

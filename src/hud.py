@@ -915,6 +915,7 @@ class CompanionHUD:
         self._win_sub: _LayeredOverlayWindow | None = None
         self._wndproc_ref: WNDPROC | None = None
         self._quit_flag = False
+        self._visible = True
 
         # Status state
         self._status_label = "已静音"
@@ -1006,6 +1007,9 @@ class CompanionHUD:
 
     def hide_subtitle(self) -> None:
         self._q.put(("hide_subtitle", ()))
+
+    def set_visible(self, enabled: bool) -> None:
+        self._q.put(("visible", (bool(enabled),)))
 
     def schedule_quit(self) -> None:
         self._q.put(("quit", ()))
@@ -1108,6 +1112,15 @@ class CompanionHUD:
                 self._sub_img_cache = None
                 if self._win_sub:
                     self._win_sub.hide()
+            elif kind == "visible":
+                (en,) = args
+                self._visible = bool(en)
+                if not self._visible:
+                    for w in (self._win_status, self._win_toast, self._win_sub):
+                        if w:
+                            w.hide()
+                else:
+                    self._status_dirty = True
             elif kind == "quit":
                 self._quit_flag = True
                 user32.PostQuitMessage(0)
@@ -1115,7 +1128,7 @@ class CompanionHUD:
 
     def _tick(self) -> None:
         self._drain_queue()
-        if self._quit_flag:
+        if self._quit_flag or not self._visible:
             return
         now = time.monotonic()
         phase_t = now - self._t0

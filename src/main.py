@@ -27,6 +27,7 @@ if str(SRC_DIR) not in sys.path:
 from agy_brain import AgyBrain, resolve_agy_executable
 from audio_stt import VoiceListener
 from audio_tts import TTSPlayer
+from blueprint_presets import get_preset, list_presets
 from bot_bridge import BotBridge, match_fast_bot_command
 from capture import ScreenCapturer
 from config import (
@@ -49,7 +50,16 @@ from fallback_brain import FallbackBrain, parse_full_envelope
 from hotkeys import HotkeyManager
 from hud import CompanionHUD
 from log_watcher import LogWatcher
+from nl_architect import compile_ops_spec, generate_and_save_blueprint
 from panel_server import PanelServer, launch_panel_window
+from schematic_parser import (
+    RUNTIME_SCHEMATICS_DIR,
+    get_layer_slice,
+    load_schematic_by_id,
+    rotate_blueprint,
+    scan_schematic_files,
+    summarize_blueprint,
+)
 from tray import CompanionTray
 
 RUNTIME_DIR = ROOT_DIR / "runtime"
@@ -196,10 +206,15 @@ class CompanionApp:
         self._save_summary_at: float = 0.0
         self._system_prompt = AGENTS_MD_PATH.read_text(encoding="utf-8", errors="replace") if AGENTS_MD_PATH.exists() else ""
 
+        self._bp_cache: dict[tuple[str, str, int], dict[str, Any]] = {}
         self.hud = CompanionHUD()
         self.tts = TTSPlayer()
         self.capturer = ScreenCapturer(SCREEN_PATH, max_dim=1280)
-        self.log_watcher = LogWatcher(Path(self.cfg.mc_log_path), chat_prefix=self.cfg.chat_prefix)
+        self.log_watcher = LogWatcher(
+            Path(self.cfg.mc_log_path),
+            chat_prefix=self.cfg.chat_prefix,
+            ignore_senders={self.cfg.bot_username} if self.cfg.bot_username else set(),
+        )
         self.bot_bridge = BotBridge(logger=lambda m: self.logger.info(m))
         self.brain = AgyBrain(
             workspace_dir=ROOT_DIR,
@@ -216,6 +231,7 @@ class CompanionApp:
             on_barge_in=self._on_barge_in,
             is_tts_speaking=lambda: self.tts.is_speaking,
             num_threads=4,
+            get_last_tts_end=lambda: self.tts.last_spoken_end,
         )
         self.hotkeys = HotkeyManager(
             {
@@ -238,6 +254,16 @@ class CompanionApp:
                 "setup_cpm": self._panel_setup_cpm,
                 "setup_viaproxy": self._panel_setup_viaproxy,
                 "fallback_test": self._panel_fallback_test,
+                "list_schematics": self._panel_list_schematics,
+                "schematic_inspect": self._panel_schematic_inspect,
+                "schematic_layer": self._panel_schematic_layer,
+                "schematic_upload": self._panel_schematic_upload,
+                "schematic_generate": self._panel_schematic_generate,
+                "build_start": self._panel_build_start,
+                "build_pause": lambda _b: self.bot_bridge.pause_build(),
+                "build_resume": lambda _b: self.bot_bridge.resume_build(),
+                "build_cancel": lambda _b: self.bot_bridge.cancel_build(),
+                "build_resume_checkpoint": lambda _b: self.bot_bridge.resume_checkpoint(),
             },
             port=self.cfg.panel_port,
             logger=lambda m: self.logger.info(m),
@@ -656,7 +682,15 @@ class CompanionApp:
                 self._apply_control(ctrl)
 
                 if bot_action and self.bot_bridge.is_connected():
-                    self.bot_bridge.send_action(bot_action)
+                    b_act = str(bot_action.get("action") or "").lower()
+                    if b_act == "build_preset":
+                        threading.Thread(target=self._nl_build_preset, args=(str(bot_action.get("target") or ""),), daemon=True).start()
+                    elif b_act == "build_schematic":
+                        threading.Thread(target=self._nl_build_schematic, args=(str(bot_action.get("target") or ""),), daemon=True).start()
+                    elif b_act == "build_custom":
+                        threading.Thread(target=self._nl_build_custom, args=(str(bot_action.get("description") or bot_action.get("target") or ""),), daemon=True).start()
+                    else:
+                        self.bot_bridge.send_action(bot_action)
                 if emote and self.bot_bridge.is_connected() and self.cfg.cpm_emotes_enabled:
                     self.bot_bridge.send_action({"action": "emote", "target": emote})
 
@@ -694,13 +728,22 @@ class CompanionApp:
                     elif ev.kind in ("death", "advancement") and self.cfg.proactive_enabled:
                         self._turn_q.put(TurnRequest(source=ev.kind, text=ev.text, force_capture=False))
 
-                # Poll Mineflayer bot events for 0ms local chatter (zero LLM burn!)
-                if self.cfg.local_event_chatter and self.bot_bridge.is_process_running():
+                # Poll Mineflayer bot events for 0ms local chatter + build/permission alerts (zero LLM burn!)
+                if self.bot_bridge.is_process_running():
                     for bev in self.bot_bridge.poll_events():
+                        kind = str(bev.get("kind") or "")
+                        txt = str(bev.get("text") or "")
                         now = time.monotonic()
-                        if bev.get("kind") in ("rain_start", "night_fall", "low_hp", "spawned", "bot_death") and (now - self._last_local_chatter > 18.0):
+                        if kind in ("permission_warn", "build_missing", "build_error"):
+                            self._notify(f"⚠ {txt}", chime="error", color="#F59E0B")
+                            if txt and not self.tts.is_speaking:
+                                threading.Thread(target=self._speak_and_display, args=(txt, "系统提醒", False), daemon=True).start()
+                        elif kind in ("build_done", "build_milestone"):
+                            self._notify(f"🏗 {txt}", chime="change", color="#34D399")
+                            if txt and not self.tts.is_speaking:
+                                threading.Thread(target=self._speak_and_display, args=(txt, "建造汇报", False), daemon=True).start()
+                        elif self.cfg.local_event_chatter and kind in ("rain_start", "night_fall", "low_hp", "spawned", "bot_death") and (now - self._last_local_chatter > 18.0):
                             self._last_local_chatter = now
-                            txt = str(bev.get("text") or "")
                             if txt and not self.tts.is_speaking:
                                 threading.Thread(target=self._speak_and_display, args=(txt, "0ms本地事件", False), daemon=True).start()
 
@@ -728,6 +771,8 @@ class CompanionApp:
             self._save_summary_at = now
         cpm_ok, cpm_file = detect_cpm_mod(self.cfg)
         bot_env = BotBridge.env_status()
+        inst = resolve_mc_instance_from_config(self.cfg)
+        sch_files = scan_schematic_files(inst)
         return {
             "phase": self.phase,
             "listening": self.listening,
@@ -738,11 +783,17 @@ class CompanionApp:
             "detected_player": self.log_watcher.detected_player,
             "config": config_to_public_dict(self.cfg),
             "bot": self.bot_bridge.get_state(),
+            "build_checkpoint": BotBridge.get_checkpoint_summary(),
             "env": {
                 "cpm_installed": cpm_ok,
                 "cpm_filename": cpm_file,
                 "bot_deps_installed": bot_env["deps_installed"],
                 "viaproxy": bot_env["viaproxy"],
+                "agy_ok": True,
+                "mic_ready": self.stt.mic_ready,
+                "mic_device": self.stt.mic_device,
+                "mic_error": self.stt.last_error,
+                "schematics_count": len(sch_files),
             },
             "save_summary": self._save_summary_cache,
             "chat_history": list(self._chat_history),
@@ -790,9 +841,18 @@ class CompanionApp:
             elif k == "vision_mode":
                 vm = VISION_MODE_ALIASES.get(str(v).lower().strip(), "smart")
                 self.cfg.vision_mode = vm
+            elif k == "hud_enabled":
+                self.cfg.hud_enabled = bool(v)
+                self.hud.set_visible(self.cfg.hud_enabled)
+            elif k == "bot_username":
+                self.cfg.bot_username = str(v).strip() or "Xiaoyi"
+                self.log_watcher.set_ignore_senders({self.cfg.bot_username})
+                push_bot = True
             elif k.startswith("bot_") or k in ("cpm_emotes_enabled", "skin_variant"):
                 setattr(self.cfg, k, v)
                 push_bot = True
+            elif k == "build_step_delay_ms":
+                self.cfg.build_step_delay_ms = max(40, min(600, int(v)))
             else:
                 setattr(self.cfg, k, v)
 
@@ -901,6 +961,156 @@ class CompanionApp:
         }
         return FallbackBrain.speed_test(cfg_obj)
 
+    # ---------- v3.0 Blueprint & Schematic Builder handlers ----------
+
+    def _get_blueprint_rotated(self, source: str, bp_id: str, rotation: int = 0) -> dict[str, Any]:
+        rot = (int(rotation or 0) // 90 * 90) % 360
+        cache_key = (source, bp_id, rot)
+        if cache_key in self._bp_cache:
+            return self._bp_cache[cache_key]
+        if source == "preset":
+            bp = get_preset(bp_id)
+        else:
+            bp = load_schematic_by_id(bp_id, resolve_mc_instance_from_config(self.cfg))
+        bp_rot = rotate_blueprint(bp, rot)
+        if len(self._bp_cache) > 12:
+            self._bp_cache.clear()
+        self._bp_cache[cache_key] = bp_rot
+        return bp_rot
+
+    def _resolve_build_origin(self, body: dict[str, Any]) -> dict[str, int]:
+        anchor = str(body.get("anchor") or "bot")
+        st = self.bot_bridge.get_state(max_age_sec=0.5)
+        if anchor == "manual" and isinstance(body.get("origin"), dict):
+            o = body["origin"]
+            return {"x": int(o.get("x", 0)), "y": int(o.get("y", 64)), "z": int(o.get("z", 0))}
+        if anchor == "player" and isinstance(st.get("ownerPos"), dict):
+            op = st["ownerPos"]
+            return {"x": int(round(op["x"])) + 2, "y": int(round(op["y"])), "z": int(round(op["z"])) + 2}
+        if isinstance(st.get("pos"), dict):
+            bp = st["pos"]
+            return {"x": int(round(bp["x"])) + 2, "y": int(round(bp["y"])), "z": int(round(bp["z"])) + 2}
+        return {"x": 0, "y": 64, "z": 0}
+
+    def _panel_list_schematics(self) -> dict[str, Any]:
+        inst = resolve_mc_instance_from_config(self.cfg)
+        return {
+            "files": scan_schematic_files(inst),
+            "presets": list_presets(),
+            "checkpoint": BotBridge.get_checkpoint_summary(),
+        }
+
+    def _panel_schematic_inspect(self, body: dict[str, Any]) -> dict[str, Any]:
+        source = str(body.get("source") or "preset")
+        bp_id = str(body.get("id") or "")
+        rot = int(body.get("rotation") or 0)
+        y = int(body.get("y") or 0)
+        bp = self._get_blueprint_rotated(source, bp_id, rot)
+        return {"ok": True, "blueprint": summarize_blueprint(bp, include_layer_y=y)}
+
+    def _panel_schematic_layer(self, body: dict[str, Any]) -> dict[str, Any]:
+        source = str(body.get("source") or "preset")
+        bp_id = str(body.get("id") or "")
+        rot = int(body.get("rotation") or 0)
+        y = int(body.get("y") or 0)
+        bp = self._get_blueprint_rotated(source, bp_id, rot)
+        return {"ok": True, "layer": get_layer_slice(bp, y)}
+
+    def _panel_schematic_upload(self, body: dict[str, Any]) -> dict[str, Any]:
+        import base64
+        fname = Path(str(body.get("filename") or "upload.litematic")).name
+        low = fname.lower()
+        if not (low.endswith(".litematic") or low.endswith(".schem")):
+            return {"ok": False, "error": "仅支持 .litematic 或 .schem 投影文件"}
+        raw_b64 = str(body.get("content_b64") or "")
+        if not raw_b64:
+            return {"ok": False, "error": "上传内容为空"}
+        data = base64.b64decode(raw_b64)
+        RUNTIME_SCHEMATICS_DIR.mkdir(parents=True, exist_ok=True)
+        dest = RUNTIME_SCHEMATICS_DIR / fname
+        dest.write_bytes(data)
+        self._bp_cache.clear()
+        bp_id = f"uploaded:{fname}"
+        bp = self._get_blueprint_rotated("file", bp_id, 0)
+        return {"ok": True, "message": f"已导入「{bp['name']}」（{bp['total_blocks']} 块）", "blueprint": summarize_blueprint(bp, include_layer_y=0)}
+
+    def _panel_schematic_generate(self, body: dict[str, Any]) -> dict[str, Any]:
+        desc = str(body.get("description") or "").strip()
+        if not desc:
+            return {"ok": False, "error": "请先输入你想建造的建筑描述"}
+
+        def _ask_architect(prompt: str) -> str:
+            reply, _ctrl, meta = self.brain.ask(prompt)
+            if meta.get("status") == "SUCCESS" and meta.get("raw_response"):
+                return str(meta["raw_response"])
+            if reply:
+                return reply
+            if self.cfg.fallback_enabled:
+                fb_reply, _c, _ba, _em, _m = FallbackBrain.ask(
+                    prompt_text=prompt,
+                    system_prompt="你是 Minecraft 建筑蓝图编译器，只输出合法 JSON。",
+                    providers_cfg=self.cfg.fallback_providers,
+                    order=self.cfg.fallback_order,
+                )
+                return fb_reply
+            raise RuntimeError("AGY 未返回有效蓝图 JSON，请稍后再试或开启备用 API")
+
+        bp = generate_and_save_blueprint(desc, _ask_architect)
+        self._bp_cache[(bp["source"], bp["id"], 0)] = bp
+        return {"ok": True, "message": f"已生成「{bp['name']}」（{bp['total_blocks']} 块）", "blueprint": summarize_blueprint(bp, include_layer_y=0)}
+
+    def _panel_build_start(self, body: dict[str, Any]) -> dict[str, Any]:
+        source = str(body.get("source") or "preset")
+        bp_id = str(body.get("id") or "")
+        rot = int(body.get("rotation") or 0)
+        mode = "survival" if body.get("mode") == "survival" else "precise"
+        consume = bool(body.get("consumeMaterials", self.cfg.build_consume_materials))
+        delay_ms = max(40, min(600, int(body.get("delayMs") or self.cfg.build_step_delay_ms)))
+        self.cfg.build_mode = mode
+        self.cfg.build_consume_materials = consume
+        self.cfg.build_step_delay_ms = delay_ms
+        save_config(self.cfg)
+
+        bp = self._get_blueprint_rotated(source, bp_id, rot)
+        origin = self._resolve_build_origin(body)
+        payload = {
+            "jobId": f"build_{int(time.time())}",
+            "name": bp["name"],
+            "mode": mode,
+            "consumeMaterials": consume,
+            "delayMs": delay_ms,
+            "origin": origin,
+            "rotation": rot,
+            "totalLayers": int(bp["size"]["y"]),
+            "blocks": bp["blocks"],
+            "startIndex": 0,
+        }
+        return self.bot_bridge.start_build(payload)
+
+    def _nl_build_preset(self, preset_id: str) -> None:
+        try:
+            self._panel_build_start({"source": "preset", "id": preset_id, "anchor": "player"})
+        except Exception as e:
+            self._notify(f"⚠ 启动预设建造失败：{str(e)[:40]}", chime="error", color="#F59E0B")
+
+    def _nl_build_schematic(self, keyword: str) -> None:
+        try:
+            self._panel_build_start({"source": "file", "id": keyword, "anchor": "player"})
+        except Exception as e:
+            self._notify(f"⚠ 找不到投影「{keyword}」：{str(e)[:40]}", chime="error", color="#F59E0B")
+
+    def _nl_build_custom(self, description: str) -> None:
+        try:
+            self._notify("📐 正在为你设计蓝图…", chime="ping", color="#A78BFA")
+            out = self._panel_schematic_generate({"description": description})
+            bp = out.get("blueprint") or {}
+            if bp.get("id"):
+                res = self._panel_build_start({"source": bp["source"], "id": bp["id"], "anchor": "player"})
+                if res.get("ok"):
+                    self._notify(f"🏗 蓝图就绪，开始建造「{bp['name']}」！", chime="change", color="#34D399")
+        except Exception as e:
+            self._notify(f"⚠ 蓝图生成失败：{str(e)[:40]}", chime="error", color="#F59E0B")
+
     # ---------- Lifecycle ----------
 
     def start(self) -> None:
@@ -908,6 +1118,7 @@ class CompanionApp:
         SCHEMA_PATH.write_text(json.dumps(RESPONSE_SCHEMA, ensure_ascii=False, indent=2), encoding="utf-8")
 
         def _on_hud_ready() -> None:
+            self.hud.set_visible(self.cfg.hud_enabled)
             actual_port = self.panel.start()
             self.cfg.panel_port = actual_port
             self._refresh_status()

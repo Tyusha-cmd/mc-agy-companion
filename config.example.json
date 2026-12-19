@@ -33,6 +33,9 @@
   "bot_chat_reply": true,
   "skin_variant": "mint_3d",
   "cpm_emotes_enabled": true,
+  "build_mode": "precise",
+  "build_consume_materials": true,
+  "build_step_delay_ms": 120,
   "fallback_enabled": false,
   "fallback_order": [
     "deepseek",

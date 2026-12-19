@@ -90,9 +90,10 @@ class LogEvent:
 
 
 class LogWatcher:
-    def __init__(self, log_path: Path, chat_prefix: str = "") -> None:
+    def __init__(self, log_path: Path, chat_prefix: str = "", ignore_senders: set[str] | None = None) -> None:
         self.log_path = log_path
         self.chat_prefix = chat_prefix
+        self._ignore_senders: set[str] = {s.strip().lower() for s in (ignore_senders or set()) if s and s.strip()}
         self._offset = 0
         self._recent: deque[str] = deque(maxlen=12)
         self._seen_recent: deque[str] = deque(maxlen=20)
@@ -100,6 +101,9 @@ class LogWatcher:
         self.detected_player: str = ""
         self._scan_existing_hints()
         self.seek_to_end()
+
+    def set_ignore_senders(self, names: set[str] | list[str]) -> None:
+        self._ignore_senders = {str(n).strip().lower() for n in names if str(n).strip()}
 
     def _scan_existing_hints(self) -> None:
         """Read tail of existing latest.log to discover active LAN port and player name."""
@@ -183,6 +187,14 @@ class LogWatcher:
                     events.append(LogEvent(kind="player_joined", text=pname, raw=clean))
                     break
 
+            # Ignore command feedback echoes from bot itself (`[BotName: Set the block ...]`)
+            if "[CHAT]" in clean and self._ignore_senders:
+                after_c = clean.split("[CHAT]", 1)[1].strip()
+                if after_c.startswith("["):
+                    sender_tag = after_c[1:].split(":", 1)[0].split("]", 1)[0].strip().lower()
+                    if sender_tag in self._ignore_senders:
+                        continue
+
             # Skip player-spoken chatter unless it's @ai
             msg = self._match_chat_trigger(clean)
             if msg:
@@ -228,20 +240,30 @@ class LogWatcher:
     def _match_chat_trigger(self, line: str) -> str | None:
         raw_prefix = (self.chat_prefix or "").strip()
         if not raw_prefix:
-            # Empty prefix: every player chat message triggers the companion
+            # Empty prefix: every non-bot player chat message triggers the companion
             for r in (PLAYER_CHAT_CLIENT_RE, PLAYER_CHAT_SERVER_RE):
                 m = r.search(line)
                 if m:
+                    sender = m.group(1).strip()
                     msg = m.group(2).strip()
+                    if sender.lower() in self._ignore_senders:
+                        return None
+                    if not self.detected_player and sender:
+                        self.detected_player = sender
                     if not msg or msg.startswith("/"):
                         return None
                     return msg
             return None
         prefix = re.escape(raw_prefix)
         if raw_prefix.lower() != "@ai":
-            pat = re.compile(rf"(?:\[CHAT\]|\[Server thread/INFO\]:)\s*(?:<[^>]+>\s*|\[[^\]]+\]\s*)?{prefix}\s*(.+)$", re.IGNORECASE)
+            pat = re.compile(rf"(?:\[CHAT\]|\[Server thread/INFO\]:)\s*(?:<([^>]+)>\s*|\[[^\]]+\]\s*)?{prefix}\s*(.+)$", re.IGNORECASE)
             m = pat.search(line)
-            return m.group(1).strip() if m else None
+            if not m:
+                return None
+            sender = (m.group(1) or "").strip()
+            if sender and sender.lower() in self._ignore_senders:
+                return None
+            return m.group(2).strip()
         for r in (CHAT_TRIGGER_RE, SERVER_CHAT_TRIGGER_RE):
             m = r.search(line)
             if m:

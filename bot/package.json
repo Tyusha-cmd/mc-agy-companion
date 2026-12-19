@@ -6,7 +6,7 @@
   "main": "src/index.js",
   "scripts": {
     "start": "node src/index.js",
-    "check": "node --check src/index.js && node --check src/state.js && node --check src/body.js && node --check src/skills.js"
+    "check": "node --check src/index.js && node --check src/state.js && node --check src/body.js && node --check src/skills.js && node --check src/builder.js"
   },
   "dependencies": {
     "mineflayer": "^4.39.1",

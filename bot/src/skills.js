@@ -424,10 +424,15 @@ export class CompanionSkills {
     const bot = this.getBot();
     if (!bot || !bot.entity) return;
 
-    // 1. Guard nearby hostile mobs when guardEnabled & not sleeping
+    // 1. Guard nearby hostile mobs when guardEnabled & not sleeping (with 14-block leash)
     if (this.store.config.guardEnabled && !bot.isSleeping && this.mode !== 'mining') {
       const ownerInfo = this.store.findOwnerEntity(bot);
       const anchor = ownerInfo ? ownerInfo.entity.position : bot.entity.position;
+      if (bot.pvp.target && ownerInfo && bot.entity.position.distanceTo(ownerInfo.entity.position) > 14) {
+        bot.pvp.stop();
+        bot.pathfinder.setGoal(new goals.GoalNear(anchor.x, anchor.y, anchor.z, 3));
+        return;
+      }
       let threat = null;
       let bestDist = 7.5;
       for (const ent of Object.values(bot.entities || {})) {

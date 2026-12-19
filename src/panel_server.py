@@ -149,7 +149,7 @@ class PanelServer:
 
             def _read_json(self) -> dict[str, Any]:
                 length = int(self.headers.get("Content-Length") or 0)
-                if length <= 0 or length > 524288:
+                if length <= 0 or length > 16 * 1024 * 1024:
                     return {}
                 try:
                     return json.loads(self.rfile.read(length).decode("utf-8", errors="replace"))
@@ -193,6 +193,10 @@ class PanelServer:
                     limit = int((qs.get("limit") or ["120"])[0])
                     return self._send_json(200, {"lines": fn(limit) if fn else []})
 
+                if p == "/api/schematics":
+                    fn = parent.handlers.get("list_schematics")
+                    return self._send_json(200, fn() if fn else {"files": [], "presets": []})
+
                 return self._send_json(404, {"error": "not found"})
 
             def do_POST(self) -> None:
@@ -210,6 +214,15 @@ class PanelServer:
                     "/api/setup/cpm": "setup_cpm",
                     "/api/setup/viaproxy": "setup_viaproxy",
                     "/api/fallback/test": "fallback_test",
+                    "/api/schematics/inspect": "schematic_inspect",
+                    "/api/schematics/layer": "schematic_layer",
+                    "/api/schematics/upload": "schematic_upload",
+                    "/api/schematics/generate": "schematic_generate",
+                    "/api/build/start": "build_start",
+                    "/api/build/pause": "build_pause",
+                    "/api/build/resume": "build_resume",
+                    "/api/build/cancel": "build_cancel",
+                    "/api/build/resume_checkpoint": "build_resume_checkpoint",
                 }
                 key = route_map.get(p)
                 if not key or key not in parent.handlers:

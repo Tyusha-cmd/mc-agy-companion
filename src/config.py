@@ -244,6 +244,10 @@ class CompanionConfig:
     # v2.0: CPM 3D skin & emote sync
     skin_variant: str = "mint_3d"  # "mint_3d" | "starry_3d" | "vanilla_2d"
     cpm_emotes_enabled: bool = True
+    # v3.0: Blueprint & schematic builder
+    build_mode: str = "precise"  # "precise" | "survival"
+    build_consume_materials: bool = True
+    build_step_delay_ms: int = 120
     # v2.0: Optional fallback API chain (only when AGY CLI fails / hits quota)
     fallback_enabled: bool = False
     fallback_order: list[str] = field(default_factory=lambda: ["deepseek", "glm", "gemini", "custom"])
@@ -307,6 +311,14 @@ def load_config() -> CompanionConfig:
             merged["vision_mode"] = str(merged["vision_mode"]).lower()
         if str(merged.get("skin_variant") or "") not in SKIN_VARIANTS:
             merged["skin_variant"] = "mint_3d"
+        if str(merged.get("build_mode") or "").lower() not in ("precise", "survival"):
+            merged["build_mode"] = "precise"
+        else:
+            merged["build_mode"] = str(merged["build_mode"]).lower()
+        try:
+            merged["build_step_delay_ms"] = max(40, min(600, int(merged.get("build_step_delay_ms", 120))))
+        except Exception:
+            merged["build_step_delay_ms"] = 120
         if str(merged.get("bot_bridge_mode") or "").lower() not in ("viaproxy", "direct"):
             merged["bot_bridge_mode"] = "viaproxy"
         else:

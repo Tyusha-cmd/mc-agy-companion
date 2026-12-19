@@ -129,9 +129,10 @@
       <section class="main-panel">
         <nav class="tab-bar glass">
           <button class="tab-btn active" data-tab="overview" onclick="switchTab('overview')">伴玩动态与背包</button>
+          <button class="tab-btn" data-tab="builder" onclick="switchTab('builder')">蓝图与投影建造</button>
           <button class="tab-btn" data-tab="brain" onclick="switchTab('brain')">大脑 · 看屏 · 备用API</button>
           <button class="tab-btn" data-tab="bot" onclick="switchTab('bot')">联机桥接与开关</button>
-          <button class="tab-btn" data-tab="logs" onclick="switchTab('logs')">实时日志与诊断</button>
+          <button class="tab-btn" data-tab="logs" onclick="switchTab('logs')">日志与诊断</button>
         </nav>
 
         <!-- TAB 1: Overview / Timeline / Backpack / Chat -->
@@ -179,7 +180,143 @@
           </div>
         </div>
 
-        <!-- TAB 2: Brain / Smart Vision / Fallback API -->
+        <!-- TAB 2: Blueprint & Schematic Builder -->
+        <div class="tab-pane" id="tab-builder">
+          <div id="build-checkpoint-banner" class="glass card ckpt-banner hidden">
+            <div>
+              <strong id="ckpt-title">发现未完成的建造断点</strong>
+              <span id="ckpt-desc" class="card-sub"></span>
+            </div>
+            <div class="btn-group">
+              <button class="btn primary sm" onclick="resumeBuildCheckpoint()">继续上次建造</button>
+              <button class="btn ghost sm" onclick="buildCmd('cancel')">忽略并清除</button>
+            </div>
+          </div>
+
+          <div class="builder-grid">
+            <!-- Left Catalog -->
+            <div class="builder-col">
+              <div class="glass card">
+                <div class="card-head compact">
+                  <div class="card-title">上传投影 (.litematic / .schem)</div>
+                  <button class="btn xs" onclick="loadSchematics(true)">刷新</button>
+                </div>
+                <label class="drop-zone" id="drop-zone">
+                  <input type="file" id="sch-file-input" accept=".litematic,.schem" hidden onchange="uploadSchematicFile(this.files[0])" />
+                  <strong>拖入投影文件，或点击选择</strong>
+                  <span>自动解析全部朝向、红石档位与中文材料清单</span>
+                </label>
+              </div>
+
+              <div class="glass card">
+                <div class="card-head compact">
+                  <div class="card-title">AI 自然语言建房</div>
+                  <span class="badge-soft">适合常规建筑</span>
+                </div>
+                <div class="nl-arch-box">
+                  <input type="text" id="nl-arch-input" placeholder="如：9x9 樱花木凉亭带四角灯笼" onkeydown="if(event.key==='Enter')generateAiBlueprint()" />
+                  <button class="btn primary sm" id="btn-nl-gen" onclick="generateAiBlueprint()">生成</button>
+                </div>
+              </div>
+
+              <div class="glass card catalog-card">
+                <div class="card-head compact"><div class="card-title">本地投影与 AI 蓝图</div></div>
+                <div id="sch-files-list" class="bp-list"><div class="empty-tip">暂未扫描到投影文件</div></div>
+                <div class="card-head compact" style="margin-top:12px;"><div class="card-title">内置经典蓝图（已校验）</div></div>
+                <div id="sch-presets-list" class="bp-list"></div>
+              </div>
+            </div>
+
+            <!-- Right Inspector & Build Console -->
+            <div class="builder-col">
+              <div class="glass card">
+                <div class="card-head">
+                  <div>
+                    <div class="card-title" id="bp-title">请选择左侧投影或蓝图</div>
+                    <div class="card-sub" id="bp-meta">支持互动层剖面预览 · 精确朝向旋转 · 双模式施工</div>
+                  </div>
+                  <span class="pill info" id="bp-size-pill">-- × -- × --</span>
+                </div>
+
+                <div class="layer-stage">
+                  <canvas id="layer-canvas" width="520" height="270"></canvas>
+                  <div class="layer-tooltip hidden" id="layer-tooltip"></div>
+                </div>
+                <div class="layer-controls">
+                  <span class="layer-lbl" id="layer-label">Y 层：0 / 0</span>
+                  <input type="range" id="layer-slider" min="0" max="0" value="0" oninput="onLayerSliderChange(this.value)" />
+                  <div class="rot-group">
+                    <button class="seg-btn active" data-rot="0" onclick="setBpRotation(0)">0°</button>
+                    <button class="seg-btn" data-rot="90" onclick="setBpRotation(90)">90°</button>
+                    <button class="seg-btn" data-rot="180" onclick="setBpRotation(180)">180°</button>
+                    <button class="seg-btn" data-rot="270" onclick="setBpRotation(270)">270°</button>
+                  </div>
+                </div>
+
+                <div id="bp-warn-line" class="bp-warn hidden"></div>
+
+                <div class="card-head compact" style="margin-top:10px;">
+                  <div class="card-title">材料清单（中文）</div>
+                  <span class="card-sub" id="bp-block-count">0 块</span>
+                </div>
+                <div id="bp-materials" class="mat-chips"><div class="empty-tip">选定蓝图后自动计算材料</div></div>
+              </div>
+
+              <div class="glass card">
+                <div class="card-head compact">
+                  <div class="card-title">施工控制台</div>
+                  <span class="pill soft" id="build-state-pill">空闲</span>
+                </div>
+
+                <div class="build-opts-grid">
+                  <label>施工起点
+                    <select id="bld-anchor" onchange="document.getElementById('bld-manual-xyz').classList.toggle('hidden', this.value!=='manual')">
+                      <option value="player">玩家脚下旁边（推荐）</option>
+                      <option value="bot">实体伙伴脚下</option>
+                      <option value="manual">手动坐标 X Y Z</option>
+                    </select>
+                  </label>
+                  <label>建造模式
+                    <select id="bld-mode">
+                      <option value="precise">精准伴建（生电 100% 零误差）</option>
+                      <option value="survival">纯生存手摆（小建筑零指令）</option>
+                    </select>
+                  </label>
+                  <label><span>施工速度 (<b id="bld-speed-val">120</b> ms/块)</span>
+                    <input type="range" id="bld-speed" min="40" max="400" step="10" value="120" oninput="document.getElementById('bld-speed-val').textContent=this.value" />
+                  </label>
+                </div>
+
+                <div id="bld-manual-xyz" class="xyz-row hidden">
+                  <input type="number" id="bld-x" placeholder="X" value="0" />
+                  <input type="number" id="bld-y" placeholder="Y" value="64" />
+                  <input type="number" id="bld-z" placeholder="Z" value="0" />
+                </div>
+
+                <div class="toggle-strip" style="margin-top:8px;">
+                  <label class="switch-row"><input type="checkbox" id="bld-consume" checked /><span>精准模式扣除真实材料（缺料自动去箱子拿或暂停提醒）</span></label>
+                </div>
+
+                <div class="build-progress">
+                  <div class="bar"><div class="bar-fill build" id="bld-prog-bar" style="width:0%"></div></div>
+                  <div class="build-prog-meta">
+                    <span id="bld-prog-text">等待开始施工</span>
+                    <span id="bld-prog-pct">0%</span>
+                  </div>
+                </div>
+
+                <div class="btn-group" style="margin-top:10px;">
+                  <button class="btn primary" onclick="startBuildCurrent()">开始建造</button>
+                  <button class="btn" onclick="buildCmd('pause')">暂停</button>
+                  <button class="btn" onclick="buildCmd('resume')">继续</button>
+                  <button class="btn ghost" onclick="buildCmd('cancel')">取消</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- TAB 3: Brain / Smart Vision / Fallback API -->
         <div class="tab-pane" id="tab-brain">
           <div class="glass card">
             <div class="card-head">
@@ -282,7 +419,7 @@
                 <div class="card-title">MC 26.2 局域网实体桥接（零额外物品）</div>
                 <div class="card-sub">在单人档点击「对局域网开放」后，这里会自动捕获端口；通过 ViaProxy 3.5.1 无损桥接 26.2</div>
               </div>
-              <span class="pill soft" id="lan-detect-pill">等待局域网端口…</span>
+              <span class="pill soft" id="lan-detect-pill" style="cursor:pointer" title="点击填入并保存" onclick="applyDetectedLanPort()">等待局域网端口…</span>
             </div>
             <div class="form-grid">
               <label>服务器地址<input type="text" id="cfg-bot-host" placeholder="127.0.0.1" /></label>
@@ -336,8 +473,15 @@
           </div>
         </div>
 
-        <!-- TAB 4: Logs & Telemetry -->
+        <!-- TAB 5: Logs & Diagnostics -->
         <div class="tab-pane" id="tab-logs">
+          <div class="glass card">
+            <div class="card-head compact">
+              <div class="card-title">系统全项健康体检</div>
+              <span class="card-sub">实时检测各子系统状态</span>
+            </div>
+            <div class="diag-grid" id="diag-grid"></div>
+          </div>
           <div class="glass card">
             <div class="card-head">
               <div>

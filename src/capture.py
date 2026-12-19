@@ -60,7 +60,8 @@ def get_foreground_mc_window() -> Tuple[int | None, str, dict | None]:
         return None, "", None
     title = _get_window_title(hwnd)
     proc = _get_process_name(hwnd)
-    is_mc = ("minecraft" in title.lower()) or (proc in ("javaw.exe", "java.exe") and bool(title))
+    t_low = title.lower()
+    is_mc = ("minecraft" in t_low) or (proc == "javaw.exe" and bool(title) and "viaproxy" not in t_low)
     if not is_mc:
         return None, title, None
 

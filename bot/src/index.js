@@ -10,6 +10,7 @@ import { loader as autoEat } from 'mineflayer-auto-eat';
 import { BotStateStore } from './state.js';
 import { BodyController } from './body.js';
 import { CompanionSkills } from './skills.js';
+import { BlueprintBuilder } from './builder.js';
 
 const { pathfinder, Movements } = pkgPathfinder;
 
@@ -40,6 +41,15 @@ const store = new BotStateStore({
 let bot = null;
 const body = new BodyController(() => bot, store);
 const skills = new CompanionSkills(() => bot, store, body);
+const builder = new BlueprintBuilder(() => bot, store);
+
+function translateConnError(msg) {
+  const s = String(msg || '');
+  if (s.includes('ECONNREFUSED')) return '连不上端口：请先在 MC 里点击「对局域网开放」并确认端口正确';
+  if (s.includes('ECONNRESET')) return '连接被断开：可能 MC 世界已关闭或 ViaProxy 协议不匹配';
+  if (s.includes('ETIMEDOUT')) return '连接超时：请检查服务器地址/防火墙设置';
+  return s.slice(0, 180);
+}
 
 function connectBot() {
   if (DRY_RUN) {
@@ -70,6 +80,9 @@ function connectBot() {
     defaultMove.canDig = true;
     defaultMove.allow1by1towers = false;
     instance.pathfinder.setMovements(defaultMove);
+    if (instance.collectBlock) {
+      instance.collectBlock.movements = defaultMove;
+    }
 
     if (instance.autoEat && store.config.autoEat) {
       try {
@@ -102,8 +115,22 @@ function connectBot() {
     console.log('[BOT] Kicked:', store.lastError);
   });
 
+  instance.on('messagestr', (msg) => {
+    const s = String(msg || '');
+    if (
+      s.includes('You do not have permission') ||
+      s.includes('Unknown or incomplete command') ||
+      s.includes('未知或不完整的命令') ||
+      s.includes('没有权限')
+    ) {
+      if (s.includes('setblock') || s.includes('tp') || s.includes('clear') || s.includes('cpm') || s.includes('permission') || s.includes('权限')) {
+        store.emitEvent('permission_warn', '局域网可能未开启「允许作弊」，精准建造或传送需要重开局域网并勾选允许作弊');
+      }
+    }
+  });
+
   instance.on('error', (err) => {
-    store.lastError = String(err?.message || err).slice(0, 180);
+    store.lastError = translateConnError(err?.message || err);
     console.log('[BOT] Error:', store.lastError);
   });
 
@@ -122,15 +149,22 @@ setInterval(() => {
   }
 }, 1500);
 
-function readJsonBody(req) {
+function readJsonBody(req, maxBytes = 16 * 1024 * 1024) {
   return new Promise((resolve) => {
-    let raw = '';
+    const chunks = [];
+    let total = 0;
     req.on('data', (chunk) => {
-      raw += chunk;
-      if (raw.length > 65536) req.destroy();
+      total += chunk.length;
+      if (total > maxBytes) {
+        req.destroy();
+        resolve({});
+        return;
+      }
+      chunks.push(chunk);
     });
     req.on('end', () => {
       try {
+        const raw = Buffer.concat(chunks).toString('utf8');
         resolve(raw ? JSON.parse(raw) : {});
       } catch {
         resolve({});
@@ -156,7 +190,29 @@ const server = http.createServer(async (req, res) => {
     return sendJson(res, 200, { ok: true, connected: store.connected, dryRun: DRY_RUN, username: MC_USER });
   }
   if (req.method === 'GET' && p === '/state') {
-    return sendJson(res, 200, store.snapshot(bot));
+    const snap = store.snapshot(bot);
+    snap.buildStatus = builder.getStatus();
+    return sendJson(res, 200, snap);
+  }
+  if (req.method === 'GET' && p === '/build/status') {
+    return sendJson(res, 200, builder.getStatus());
+  }
+  if (req.method === 'POST' && p === '/build/start') {
+    const data = await readJsonBody(req);
+    const out = builder.start(data);
+    return sendJson(res, out.ok ? 200 : 400, out);
+  }
+  if (req.method === 'POST' && p === '/build/pause') {
+    const out = builder.pause();
+    return sendJson(res, out.ok ? 200 : 400, out);
+  }
+  if (req.method === 'POST' && p === '/build/resume') {
+    const out = builder.resume();
+    return sendJson(res, out.ok ? 200 : 400, out);
+  }
+  if (req.method === 'POST' && p === '/build/cancel') {
+    const out = builder.cancel();
+    return sendJson(res, out.ok ? 200 : 400, out);
   }
   if (req.method === 'GET' && p === '/events') {
     const since = Number(urlObj.searchParams.get('since') || '0');

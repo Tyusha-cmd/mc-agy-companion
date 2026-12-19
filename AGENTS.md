@@ -39,6 +39,10 @@
   - `{"action": "give", "target": "iron_ingot", "count": 1}`（丢给他物品）
   - `{"action": "sleep"}`（找床睡觉）
   - `{"action": "craft", "target": "torch", "count": 4}`（合成基础物品）
+  - `{"action": "build_preset", "target": "enchanting_max" | "auto_smelter_4x" | "sugarcane_farm" | "cobble_generator" | "item_sorter_slice" | "cozy_oak_cabin"}`（按内置经典蓝图开建）
+  - `{"action": "build_schematic", "target": "投影文件名或关键词"}`（按本地 `.litematic` / `.schem` 投影开建）
+  - `{"action": "build_custom", "description": "建筑中文描述"}`（生成自定义普通建筑蓝图并开建；复杂精密生电请引导用户用 `.litematic` 投影）
+  - `{"action": "build_pause"}` / `{"action": "build_resume"}` / `{"action": "build_cancel"}`（暂停 / 继续 / 取消建造）
 - `emote` 规则（可选，播放 CPM 3D 动作与肢体语言；无特殊情绪留空 `""`）：
   - 支持：`"happy"`, `"wave"`, `"shy"`, `"starry"`, `"angry"`, `"sad"`, `"sleepy"`, `"hug"`, `"pet"`, `"think"`。
 

@@ -20,6 +20,7 @@ from viaproxy_mgr import ViaProxyManager, wait_for_tcp
 ROOT_DIR = Path(__file__).resolve().parent.parent
 BOT_DIR = ROOT_DIR / "bot"
 BOT_ENTRY = BOT_DIR / "src" / "index.js"
+BUILD_CHECKPOINT_PATH = ROOT_DIR / "runtime" / "build_job.json"
 
 
 # 0ms fast-command router for short direct voice/chat orders (skips LLM latency & quota!)
@@ -40,6 +41,9 @@ FAST_BOT_PATTERNS: list[tuple[re.Pattern[str], dict[str, Any], str]] = [
     (re.compile(r"^(?:抱抱|求抱抱)$"), {"action": "emote", "target": "hug"}, "抱抱！"),
     (re.compile(r"^(?:摸摸|摸摸头)$"), {"action": "emote", "target": "pet"}, "蹭蹭～"),
     (re.compile(r"^(?:气鼓鼓|生气)$"), {"action": "emote", "target": "angry"}, "哼！气鼓鼓！"),
+    (re.compile(r"^(?:暂停建造|先别建了|停工)$"), {"action": "build_pause"}, "好，建造先暂停保存进度啦！"),
+    (re.compile(r"^(?:继续建造|接着建|继续施工)$"), {"action": "build_resume"}, "收到，继续施工！"),
+    (re.compile(r"^(?:取消建造|不建了)$"), {"action": "build_cancel"}, "已取消当前建造任务。"),
 ]
 
 
@@ -234,12 +238,103 @@ class BotBridge:
         )
 
     def send_action(self, action_payload: dict[str, Any]) -> dict[str, Any]:
+        act = str(action_payload.get("action") or "").lower()
+        if act == "build_pause":
+            return self.pause_build()
+        if act == "build_resume":
+            return self.resume_build()
+        if act == "build_cancel":
+            return self.cancel_build()
         if not self.is_process_running():
             return {"ok": False, "error": "实体伙伴未连接"}
         code, data = self._http_json("POST", "/action", action_payload, timeout=8.0)
         if code == 0:
             return {"ok": False, "error": data.get("error") or "连接实体伙伴失败"}
         return data
+
+    def start_build(self, payload: dict[str, Any]) -> dict[str, Any]:
+        if not self.is_process_running():
+            return {"ok": False, "error": "实体伙伴尚未连接进游戏"}
+        # Save checkpoint so user can resume even after MC / app restart
+        try:
+            BUILD_CHECKPOINT_PATH.parent.mkdir(parents=True, exist_ok=True)
+            BUILD_CHECKPOINT_PATH.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        except Exception:
+            pass
+        code, data = self._http_json("POST", "/build/start", payload, timeout=20.0)
+        if code == 0:
+            return {"ok": False, "error": data.get("error") or "发送蓝图到实体伙伴失败"}
+        return data
+
+    def pause_build(self) -> dict[str, Any]:
+        code, data = self._http_json("POST", "/build/pause", {}, timeout=4.0)
+        if code == 200:
+            self._update_checkpoint_status(data.get("status") or {})
+        return data if code != 0 else {"ok": False, "error": "实体伙伴未连接"}
+
+    def resume_build(self) -> dict[str, Any]:
+        code, data = self._http_json("POST", "/build/resume", {}, timeout=4.0)
+        return data if code != 0 else {"ok": False, "error": "实体伙伴未连接"}
+
+    def cancel_build(self) -> dict[str, Any]:
+        code, data = self._http_json("POST", "/build/cancel", {}, timeout=4.0)
+        self.clear_checkpoint()
+        return data if code != 0 else {"ok": True, "message": "已清理建造记录"}
+
+    def _update_checkpoint_status(self, st: dict[str, Any]) -> None:
+        if not BUILD_CHECKPOINT_PATH.exists() or not st:
+            return
+        try:
+            cur = json.loads(BUILD_CHECKPOINT_PATH.read_text(encoding="utf-8"))
+            if cur.get("jobId") != st.get("jobId"):
+                return
+            if st.get("status") in ("done", "cancelled"):
+                self.clear_checkpoint()
+                return
+            cur["startIndex"] = int(st.get("currentIndex") or 0)
+            cur["placedBlocks"] = int(st.get("placedBlocks") or 0)
+            cur["skippedBlocks"] = int(st.get("skippedBlocks") or 0)
+            BUILD_CHECKPOINT_PATH.write_text(json.dumps(cur, ensure_ascii=False), encoding="utf-8")
+        except Exception:
+            pass
+
+    @staticmethod
+    def get_checkpoint_summary() -> dict[str, Any] | None:
+        if not BUILD_CHECKPOINT_PATH.exists():
+            return None
+        try:
+            cur = json.loads(BUILD_CHECKPOINT_PATH.read_text(encoding="utf-8"))
+            total = len(cur.get("blocks") or [])
+            idx = int(cur.get("startIndex") or 0)
+            if total <= 0 or idx >= total:
+                return None
+            return {
+                "jobId": cur.get("jobId"),
+                "name": cur.get("name"),
+                "mode": cur.get("mode", "precise"),
+                "startIndex": idx,
+                "totalBlocks": total,
+                "origin": cur.get("origin"),
+                "rotation": cur.get("rotation", 0),
+            }
+        except Exception:
+            return None
+
+    def resume_checkpoint(self) -> dict[str, Any]:
+        if not BUILD_CHECKPOINT_PATH.exists():
+            return {"ok": False, "error": "没有未完成的建造断点"}
+        try:
+            payload = json.loads(BUILD_CHECKPOINT_PATH.read_text(encoding="utf-8"))
+            return self.start_build(payload)
+        except Exception as e:
+            return {"ok": False, "error": f"读取断点失败: {e}"}
+
+    @staticmethod
+    def clear_checkpoint() -> None:
+        try:
+            BUILD_CHECKPOINT_PATH.unlink(missing_ok=True)
+        except Exception:
+            pass
 
     def get_state(self, max_age_sec: float = 0.6) -> dict[str, Any]:
         now = time.monotonic()
@@ -260,6 +355,12 @@ class BotBridge:
             data["viaproxyRunning"] = self.viaproxy.is_running()
             if data.get("lastError"):
                 self.last_error = str(data["lastError"])
+            bs = data.get("buildStatus") or {}
+            if bs.get("status") in ("building", "paused", "missing_materials") and bs.get("currentIndex", 0) > 0:
+                if int(bs["currentIndex"]) % 25 == 0 or bs.get("status") != "building":
+                    self._update_checkpoint_status(bs)
+            elif bs.get("status") in ("done", "cancelled"):
+                self.clear_checkpoint()
             self._cached_state = data
             self._last_state_fetch = now
             return dict(data)
