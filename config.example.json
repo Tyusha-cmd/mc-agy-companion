@@ -1,0 +1,15 @@
+{
+  "start_muted": true,
+  "proactive_enabled": true,
+  "proactive_interval_sec": 20,
+  "proactive_diff_threshold": 0.06,
+  "model": "gemini-helium",
+  "effort": "medium",
+  "persona": "lively",
+  "voice": "zh-CN-XiaoyiNeural",
+  "tts_rate": "+8%",
+  "chat_prefix": "",
+  "only_capture_when_mc_foreground": true,
+  "mc_log_path": "",
+  "use_json_schema": false
+}

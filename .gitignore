@@ -1,0 +1,19 @@
+# Python / Virtualenv
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Downloaded Speech Models (run scripts/setup.ps1)
+models/
+
+# Locally generated Minecraft KB & runtime artifacts
+kb/
+runtime/
+config.json
+
+# OS / Editor
+Thumbs.db
+.DS_Store
+*.log
+*.tmp*
