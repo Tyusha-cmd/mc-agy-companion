@@ -58,7 +58,7 @@ let bot = null;
 const body = new BodyController(() => bot, store);
 const builder = new BlueprintBuilder(() => bot, store);
 const skills = new CompanionSkills(() => bot, store, body, () => builder);
-const reflex = new SurvivalReflex(() => bot, store, () => builder);
+const reflex = new SurvivalReflex(() => bot, store, () => builder, () => skills);
 
 const timers = [];
 

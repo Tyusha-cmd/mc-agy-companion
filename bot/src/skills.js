@@ -8,6 +8,7 @@ import { isSafeId, isSafeUser, sanitizeChatText, stripNs, VALID_COMPANION_MODES 
 import { equipBestArmor, equipBestTool, equipBestWeapon } from './equip.js';
 import { recordChestContents, recursiveCraft, scanNearbyChests, smeltItem } from './crafting.js';
 import { LumberjackController } from './lumberjack.js';
+import { isPosInDeepDark } from './reflex.js';
 
 const { goals } = pkgPathfinder;
 
@@ -113,6 +114,16 @@ export class CompanionSkills {
       this.store.finishTask('stopped', '已停止当前动作');
     }
     return { ok: true, message: '已原地停下' };
+  }
+
+  stopIfNoisy() {
+    if (['mining', 'tunneling', 'chopping', 'follow'].includes(this.mode)) {
+      this._nextToken();
+      this.mode = 'idle';
+      const bot = this.getBot();
+      try { bot?.pvp?.stop(); } catch {}
+      this.store.finishTask('paused', '检测到深暗之域，已潜行避让');
+    }
   }
 
   async execute(payload = {}) {
@@ -489,11 +500,19 @@ export class CompanionSkills {
       try {
         for (let i = 0; i < count; i++) {
           if (this.stopToken !== token) return;
-          const block = bot.findBlock({ matching: ids, maxDistance: 36 });
-          if (!block) {
-            this.store.emitEvent('task_done', `附近 36 格找不到更多 ${target}（已挖 ${mined} 个）`);
+          const rawBlocks = bot.findBlocks({ matching: ids, maxDistance: 36, count: 24 }) || [];
+          const safePositions = rawBlocks.filter((pos) => !isPosInDeepDark(bot, pos));
+          if (!safePositions.length) {
+            if (rawBlocks.length > 0) {
+              this.store.emitEvent('deep_dark_avoid', `附近的 ${target} 都在深暗之域里，太危险啦我先绕开！`);
+            } else {
+              this.store.emitEvent('task_done', `附近 36 格找不到更多 ${target}（已挖 ${mined} 个）`);
+            }
             break;
           }
+          safePositions.sort((a, b) => bot.entity.position.distanceTo(a) - bot.entity.position.distanceTo(b));
+          const block = bot.blockAt(safePositions[0]);
+          if (!block) break;
           if (this.store.taskSteps[i]) this.store.taskSteps[i].status = 'active';
           await equipBestTool(bot, block);
           await bot.collectBlock.collect(block);
@@ -640,6 +659,15 @@ export class CompanionSkills {
           if (hitLava) {
             this.store.emitEvent('lava_escape', `前方发现岩浆！已安全停止挖掘（推进 ${dug} 格）`);
             this.store.finishTask('paused', `遇岩浆中止隧道（推进 ${dug} 格）`);
+            this.mode = 'idle';
+            return;
+          }
+          if (isPosInDeepDark(bot, aheadPos) || isPosInDeepDark(bot, feetPos)) {
+            try { bot.setControlState('sprint', false); } catch {}
+            try { bot.setControlState('sneak', true); } catch {}
+            this.store.inDeepDark = true;
+            this.store.emitEvent('deep_dark_avoid', `前方检测到深暗之域/幽匿方块！已安全中止隧道挖掘，避免惊动监守者（推进 ${dug} 格）`);
+            this.store.finishTask('paused', `遇深暗之域中止隧道（推进 ${dug} 格）`);
             this.mode = 'idle';
             return;
           }
@@ -868,8 +896,8 @@ export class CompanionSkills {
       this.sleepNearbyBed().catch(() => {});
     }
 
-    // 2. Guard nearby hostile mobs (respects build/mining/chopping/fishing/builder modes + creeper safety)
-    const busyMode = isBuilding || cMode === 'builder' || ['mining', 'chopping', 'fishing', 'farming', 'tunneling', 'crafting'].includes(this.mode);
+    // 2. Guard nearby hostile mobs (respects build/mining/chopping/fishing/builder modes + creeper/Deep Dark safety)
+    const busyMode = isBuilding || this.store.inDeepDark || cMode === 'builder' || ['mining', 'chopping', 'fishing', 'farming', 'tunneling', 'crafting'].includes(this.mode);
     if (this.store.config.guardEnabled && !bot.isSleeping && !busyMode) {
       const ownerInfo = this.store.findOwnerEntity(bot);
       const anchor = ownerInfo ? ownerInfo.entity.position : bot.entity.position;
@@ -885,8 +913,8 @@ export class CompanionSkills {
       for (const ent of Object.values(bot.entities || {})) {
         if (!ent || !ent.position) continue;
         if (!HOSTILE_NAMES.has(ent.name || '')) continue;
-        // Never melee creepers (reflex.js handles dodge + shield!)
-        if (ent.name === 'creeper') continue;
+        // Never melee creepers (reflex.js handles dodge + shield!) or the Warden
+        if (ent.name === 'creeper' || ent.name === 'warden') continue;
         const d = ent.position.distanceTo(anchor);
         if (d < bestDist) {
           bestDist = d;
@@ -927,8 +955,8 @@ export class CompanionSkills {
       }
     }
 
-    // 5. Auto-torch with 8s cooldown
-    if (this.store.config.autoTorch && !this.store.activeTask && !isBuilding && now - this._lastAutoTorchAt > 8000) {
+    // 5. Auto-torch with 8s cooldown (skip in Deep Dark to avoid sculk vibration!)
+    if (this.store.config.autoTorch && !this.store.inDeepDark && !this.store.activeTask && !isBuilding && now - this._lastAutoTorchAt > 8000) {
       const here = bot.blockAt(bot.entity.position);
       const below = bot.blockAt(bot.entity.position.offset(0, -1, 0));
       if (here && below && here.light !== undefined && here.light <= 6 && here.name === 'air' && below.boundingBox === 'block') {

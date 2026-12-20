@@ -40,6 +40,119 @@ const HOSTILE_NAMES = new Set([
   'stray', 'bogged', 'phantom', 'slime', 'magma_cube', 'blaze', 'wither_skeleton',
 ]);
 
+export const DEEP_DARK_TRIGGER_BLOCKS = [
+  'sculk_shrieker',
+  'sculk_sensor',
+  'calibrated_sculk_sensor',
+];
+
+export const DEEP_DARK_BLOCKS = [
+  'sculk_shrieker',
+  'sculk_sensor',
+  'calibrated_sculk_sensor',
+  'sculk',
+  'sculk_vein',
+  'sculk_catalyst',
+  'reinforced_deepslate',
+];
+
+export function isBiomeDeepDark(bot, pos) {
+  if (!bot || !pos) return false;
+  try {
+    const blk = bot.blockAt?.(pos);
+    const biomeName = String(blk?.biome?.name || '').toLowerCase();
+    if (biomeName.includes('deep_dark')) return true;
+    const biomeId = blk?.biome?.id ?? bot.world?.getBiome?.(pos);
+    if (biomeId !== undefined && biomeId !== null) {
+      const regName = String(bot.registry?.biomes?.[biomeId]?.name || bot.registry?.biomesArray?.find?.((b) => b.id === biomeId)?.name || '').toLowerCase();
+      if (regName.includes('deep_dark')) return true;
+    }
+  } catch {}
+  return false;
+}
+
+export function detectDeepDarkThreat(bot, pos) {
+  if (!bot || !pos) return null;
+  // 1. Warden entity within 28m
+  let nearestWarden = null;
+  let wardenDist = 28;
+  for (const ent of Object.values(bot.entities || {})) {
+    if (!ent || !ent.position || ent.name !== 'warden') continue;
+    const d = ent.position.distanceTo(pos);
+    if (d < wardenDist) {
+      wardenDist = d;
+      nearestWarden = ent;
+    }
+  }
+  if (nearestWarden) {
+    return { level: 'warden', pos: nearestWarden.position, dist: wardenDist, reason: '监守者靠近' };
+  }
+
+  // 2. Active vibration/summon blocks (shrieker / sensor) within 12m
+  const triggerSet = new Set(DEEP_DARK_TRIGGER_BLOCKS);
+  const triggerBlk = bot.findBlock?.({
+    point: pos,
+    matching: (b) => b && triggerSet.has(String(b.name || '').replace(/^minecraft:/, '')),
+    maxDistance: 12,
+  });
+  if (triggerBlk) {
+    return {
+      level: 'shrieker',
+      pos: triggerBlk.position,
+      dist: triggerBlk.position.distanceTo(pos),
+      reason: `发现${triggerBlk.name.includes('shrieker') ? '幽匿尖啸体' : '幽匿感测体'}`,
+    };
+  }
+
+  // 3. Darkness status effect (ID 33)
+  try {
+    if (bot.entity?.effects?.[33]) {
+      return { level: 'darkness', pos: pos.clone(), dist: 0, reason: '中了黑暗效果' };
+    }
+  } catch {}
+
+  // 4. Deep Dark biome check
+  if (isBiomeDeepDark(bot, pos)) {
+    return { level: 'biome', pos: pos.clone(), dist: 0, reason: '处于深暗之域群系' };
+  }
+
+  // 5. Passive sculk / ancient city blocks within 8m
+  const sculkSet = new Set(DEEP_DARK_BLOCKS);
+  const sculkBlk = bot.findBlock?.({
+    point: pos,
+    matching: (b) => b && sculkSet.has(String(b.name || '').replace(/^minecraft:/, '')),
+    maxDistance: 8,
+  });
+  if (sculkBlk) {
+    return {
+      level: 'sculk',
+      pos: sculkBlk.position,
+      dist: sculkBlk.position.distanceTo(pos),
+      reason: '附近发现幽匿方块/古城遗迹',
+    };
+  }
+  return null;
+}
+
+export function isPosInDeepDark(bot, pos) {
+  if (!bot || !pos) return false;
+  if (isBiomeDeepDark(bot, pos)) return true;
+  const triggerSet = new Set(DEEP_DARK_TRIGGER_BLOCKS);
+  const trig = bot.findBlock?.({
+    point: pos,
+    matching: (b) => b && triggerSet.has(String(b.name || '').replace(/^minecraft:/, '')),
+    maxDistance: 10,
+  });
+  if (trig) return true;
+  const sculkSet = new Set(DEEP_DARK_BLOCKS);
+  const sculk = bot.findBlock?.({
+    point: pos,
+    matching: (b) => b && sculkSet.has(String(b.name || '').replace(/^minecraft:/, '')),
+    maxDistance: 5,
+  });
+  return Boolean(sculk);
+}
+
 export function hardenMovements(bot, Movements) {
   const mv = new Movements(bot);
   mv.canDig = true;
@@ -56,17 +169,27 @@ export function hardenMovements(bot, Movements) {
       const b = bot.registry.blocksByName[hName];
       if (b && mv.blocksToAvoid) mv.blocksToAvoid.add(b.id);
     }
+    for (const dName of DEEP_DARK_BLOCKS) {
+      const b = bot.registry.blocksByName[dName];
+      if (!b) continue;
+      if (mv.blocksToAvoid) mv.blocksToAvoid.add(b.id);
+      if (mv.blocksCantBreak) mv.blocksCantBreak.add(b.id);
+    }
   } catch {}
   return mv;
 }
 
 export class SurvivalReflex {
-  constructor(getBot, store, getBuilder) {
+  constructor(getBot, store, getBuilder, getSkills = null) {
     this.getBot = getBot;
     this.store = store;
     this.getBuilder = getBuilder;
+    this.getSkills = getSkills;
     this._shieldActive = false;
     this._shieldUntil = 0;
+    this._deepDarkSneakUntil = 0;
+    this._lastDeepDarkScanAt = 0;
+    this._lastDeepDarkWarnAt = 0;
     this._lastPos = null;
     this._stuckSince = 0;
     this._stuckCycle = 0;
@@ -200,6 +323,62 @@ export class SurvivalReflex {
         bot.pathfinder?.setGoal(new goals.GoalBlock(airBlock.position.x, airBlock.position.y, airBlock.position.z));
       }
       return true;
+    }
+
+    // 2.5 Deep Dark / Sculk / Warden stealth avoidance (throttle block scan to every 500ms unless already in Deep Dark)
+    if (this.store.inDeepDark || now - this._lastDeepDarkScanAt >= 500) {
+      this._lastDeepDarkScanAt = now;
+      const dd = detectDeepDarkThreat(bot, pos);
+      this.store.inDeepDark = Boolean(dd);
+      if (dd) {
+        this._deepDarkSneakUntil = now + 2600;
+        try { bot.setControlState('sprint', false); } catch {}
+        try { bot.setControlState('sneak', true); } catch {}
+        try { bot.pvp?.stop(); } catch {}
+        try { this.getSkills?.()?.stopIfNoisy?.(); } catch {}
+
+        // Retreat silently away from threat (or toward safe home/owner if threat is biome/darkness centered on bot)
+        let dest = null;
+        if (dd.dist > 0.25 && dd.pos) {
+          const away = pos.minus(dd.pos);
+          const len = Math.max(0.01, Math.hypot(away.x, away.z));
+          dest = new Vec3(
+            Math.round(pos.x + (away.x / len) * 12),
+            Math.round(pos.y + (dd.level === 'warden' ? 0 : 2)),
+            Math.round(pos.z + (away.z / len) * 12),
+          );
+        } else {
+          const home = this.store.getWaypoint?.('home');
+          if (home && home.dimension === dim) {
+            dest = new Vec3(Math.round(home.x), Math.round(home.y), Math.round(home.z));
+          } else {
+            const ownerInfo = this.store.findOwnerEntity(bot);
+            if (ownerInfo && !isPosInDeepDark(bot, ownerInfo.entity.position)) {
+              const op = ownerInfo.entity.position;
+              dest = new Vec3(Math.round(op.x), Math.round(op.y), Math.round(op.z));
+            } else {
+              dest = new Vec3(Math.round(pos.x), Math.round(pos.y + 4), Math.round(pos.z + 10));
+            }
+          }
+        }
+        bot.pathfinder?.setGoal(new goals.GoalNear(dest.x, dest.y, dest.z, 2));
+
+        if (now - this._lastDeepDarkWarnAt > 8000) {
+          this._lastDeepDarkWarnAt = now;
+          this.store.recordReflex('deepDarkAvoids', dd.level === 'warden' ? '躲避监守者' : '绕避深暗之域');
+          this.store.emitEvent(
+            'deep_dark_avoid',
+            dd.level === 'warden'
+              ? '前方有监守者！我已蹲下潜行悄悄撤离，千万别发出声音！'
+              : `检测到深暗之域（${dd.reason}），我已潜行停工绕路避险！`,
+          );
+        }
+        return true;
+      }
+      if (this._deepDarkSneakUntil > 0 && now > this._deepDarkSneakUntil) {
+        this._deepDarkSneakUntil = 0;
+        try { bot.setControlState('sneak', false); } catch {}
+      }
     }
 
     // 3. Creeper dodge + offhand shield block (<6.5m flee, <4.5m or swelling raise shield)

@@ -53,10 +53,12 @@ export class BotStateStore {
     this.reflexStats = {
       creeperDodges: 0,
       lavaEscapes: 0,
+      deepDarkAvoids: 0,
       unstucks: 0,
       itemsCollected: 0,
       lastReflex: '',
     };
+    this.inDeepDark = false;
     this.mood = {
       mood: 'cheerful', // cheerful | focused | worried | sleepy | proud
       energy: 88,
@@ -313,6 +315,7 @@ export class BotStateStore {
       skinVariant: this.config.skinVariant,
       cpmEmotesEnabled: this.config.cpmEmotesEnabled,
       reflex_stats: { ...this.reflexStats },
+      inDeepDark: Boolean(this.inDeepDark),
       mood: { ...this.mood },
       scannedChests: this.scannedChests.slice(-60),
       waypoints: Array.from(this.waypoints.values()),

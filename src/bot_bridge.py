@@ -529,6 +529,8 @@ class BotBridge:
             lines.append(f"[MOOD: {mood.get('mood', 'cheerful')} energy={mood.get('energy', 85)}]")
         if rstats.get("lastReflex"):
             lines.append(f"最近避险: {rstats.get('lastReflex')}")
+        if st.get("inDeepDark"):
+            lines.append("⚠ 正处于/临近深暗之域(已潜行避险，切勿大声行动或硬打监守者)")
         if task:
             lines.append(f"当前任务: {task.get('detail') or task.get('name')}")
         if mobs:
