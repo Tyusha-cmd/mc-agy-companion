@@ -214,4 +214,108 @@ function makeBot(overrides = {}) {
   console.log('PASS: Warden never attacked & >=3 crowd anti-surround kiting');
 }
 
+// 8. v5.0: True 2-phase falling-edge Jump-Crit (no ground swing; crit fires when vy < -0.04)
+{
+  const store = makeStore();
+  store.combatStats.shieldBreaks = 0;
+  const bot = makeBot({
+    inventory: [{ name: 'diamond_sword', count: 1 }],
+    entities: { z1: { id: 'z1', name: 'zombie', position: new Vec3(2.5, 64, 0) } },
+  });
+  const eng = new CombatEngine(() => bot, store);
+
+  // Tick 1: onGround === true -> initiates jump, MUST NOT swing on the ground!
+  eng.tick();
+  assert.equal(bot.controlStates.jump, true, 'must trigger jump on ground');
+  assert.equal(bot.attacked.length, 0, 'must NOT attack while still onGround');
+  assert.ok(eng._pendingCrit, 'pendingCrit must be armed');
+
+  // Tick 2: ascending (!onGround, vy > 0) -> still waiting for falling edge
+  bot.entity.onGround = false;
+  bot.entity.velocity = new Vec3(0, 0.25, 0);
+  eng.tick();
+  assert.equal(bot.attacked.length, 0, 'must wait for falling edge (vy < -0.04)');
+
+  // Tick 3: falling (!onGround, vy < -0.04) -> lands true 1.5x Jump-Crit!
+  bot.entity.velocity = new Vec3(0, -0.18, 0);
+  eng.tick();
+  assert.equal(bot.attacked.length, 1, 'must attack on falling edge');
+  assert.equal(store.combatStats.crits, 1, 'must record crit on falling edge');
+  assert.equal(bot.controlStates.jump, false, 'must release jump after crit');
+  console.log('PASS: True 2-phase falling-edge Jump-Crit (no ground swing)');
+}
+
+// 9. v5.0: Full-charge 1050ms bow draw + continuous tracking before release
+{
+  const store = makeStore();
+  let lookCount = 0;
+  let deactivated = false;
+  const zPos = new Vec3(11, 64, 0);
+  const bot = makeBot({
+    inventory: [{ name: 'bow', count: 1 }, { name: 'arrow', count: 12 }],
+    entities: { s1: { id: 's1', name: 'skeleton', position: zPos, velocity: new Vec3(0, 0, 0.1) } },
+  });
+  bot.look = async () => { lookCount += 1; };
+  bot.deactivateItem = () => { deactivated = true; };
+  const eng = new CombatEngine(() => bot, store);
+
+  assert.equal(eng.tick(), true);
+  assert.equal(store.combatStats.bowShots, 1);
+  assert.equal(deactivated, false);
+  const drawDuration = eng._bowDrawingUntil - eng._bowDrawStartedAt;
+  assert.ok(drawDuration >= 1000 && drawDuration <= 1150, `expected ~1050ms full bow charge, got ${drawDuration}ms`);
+
+  // Mid-draw tracking tick re-aims without releasing
+  const prevLooks = lookCount;
+  eng.tick();
+  assert.ok(lookCount > prevLooks, 'must continuously re-aim while charging bow');
+  assert.equal(deactivated, false, 'must not release bow before full charge');
+
+  // After draw window expires -> releases bow
+  eng._bowDrawingUntil = Date.now() - 5;
+  eng.tick();
+  assert.equal(deactivated, true, 'must call deactivateItem when bow charge finishes');
+  console.log('PASS: Full-charge 1050ms bow draw + continuous target tracking');
+}
+
+// 10. v5.0: Axe shield-break + Enderman 2-block safety roof
+{
+  const store = makeStore();
+  store.combatStats.shieldBreaks = 0;
+  const bot = makeBot({
+    inventory: [{ name: 'diamond_sword', count: 1 }, { name: 'iron_axe', count: 1 }],
+    entities: {
+      p1: {
+        id: 'p1',
+        name: 'pillager',
+        position: new Vec3(2.2, 64, 0),
+        heldItem: { name: 'shield' },
+        isUsingItem: true,
+      },
+    },
+  });
+  const eng = new CombatEngine(() => bot, store);
+  eng.tick();
+  assert.equal(store.combatStats.shieldBreaks, 1, 'must switch to axe against shielding foe');
+  assert.ok(bot.equipped.some((e) => e.name === 'iron_axe' && e.dest === 'hand'));
+
+  const roofStore = makeStore();
+  let placed = false;
+  const roofBot = makeBot({
+    inventory: [{ name: 'cobblestone', count: 16 }],
+    entities: { e1: { id: 'e1', name: 'enderman', position: new Vec3(5, 64, 0) } },
+    blockAt: (p) => {
+      if (p.y === 66 && p.x === 1 && p.z === 0) return { name: 'stone', position: p };
+      return { name: 'air', position: p };
+    },
+  });
+  roofBot.placeBlock = async () => { placed = true; };
+  const engRoof = new CombatEngine(() => roofBot, roofStore);
+  engRoof._tryBuildEndermanRoof(roofBot, new Vec3(0, 64, 0), Date.now());
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(placed, true, 'must place 2-high safety roof block vs Enderman');
+  assert.ok(roofStore.events.some((e) => e.kind === 'enderman_roof'));
+  console.log('PASS: Axe shield-break & Enderman 2-block safety roof');
+}
+
 console.log('ALL_COMBAT_TESTS_OK');

@@ -1,6 +1,6 @@
 {
   "name": "mc-agy-companion-bot",
-  "version": "4.2.0",
+  "version": "5.0.0",
   "description": "Zero-extra-item Mineflayer in-game companion bot for MC 26.2 (via ViaProxy bridge)",
   "type": "module",
   "main": "src/index.js",

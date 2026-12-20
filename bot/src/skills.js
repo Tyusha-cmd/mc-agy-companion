@@ -82,6 +82,98 @@ function safeCount(raw, fallback = 4, min = 1, max = 64) {
   return Math.max(min, Math.min(max, Math.floor(n)));
 }
 
+const TRADE_ALIASES = {
+  '经验修补': 'mending',
+  '修补': 'mending',
+  '耐久': 'unbreaking',
+  '时运': 'fortune',
+  '精准采集': 'silk_touch',
+  '锋利': 'sharpness',
+  '保护': 'protection',
+  '效率': 'efficiency',
+  '无限': 'infinity',
+  '力量': 'power',
+  '抢夺': 'looting',
+  '摔落保护': 'feather_falling',
+  '绿宝石': 'emerald',
+  '书架': 'bookshelf',
+  '金胡萝卜': 'golden_carrot',
+};
+
+function normalizeTradeQuery(raw) {
+  const s = String(raw || '').trim().toLowerCase();
+  if (!s) return '';
+  return TRADE_ALIASES[s] || s;
+}
+
+function tradeTextOf(trade) {
+  const parts = [];
+  const out = trade?.outputItem;
+  if (out?.name) parts.push(String(out.name).toLowerCase());
+  if (out?.displayName) parts.push(String(out.displayName).toLowerCase());
+  if (out?.nbt) parts.push(JSON.stringify(out.nbt).toLowerCase());
+  if (out?.components) parts.push(JSON.stringify(out.components).toLowerCase());
+  return parts.join(' ');
+}
+
+export function parseTradeMatches(trades, query = '') {
+  const q = normalizeTradeQuery(query);
+  const results = [];
+  (Array.isArray(trades) ? trades : []).forEach((tr, idx) => {
+    if (!tr || !tr.outputItem) return;
+    const text = tradeTextOf(tr);
+    if (q && !text.includes(q)) return;
+    const in1 = tr.inputItem1 ? `${tr.inputItem1.name}×${tr.inputItem1.count}` : '';
+    const in2 = tr.inputItem2 ? `${tr.inputItem2.name}×${tr.inputItem2.count}` : '';
+    const out = `${tr.outputItem.name}×${tr.outputItem.count}`;
+    results.push({
+      index: idx,
+      input: [in1, in2].filter(Boolean).join('+'),
+      output: out,
+      outputName: stripNs(tr.outputItem.name),
+      disabled: Boolean(tr.tradeDisabled),
+      nbTradeUses: Number(tr.nbTradeUses || 0),
+      maximumNbTradeUses: Number(tr.maximumNbTradeUses || 0),
+      rawText: text,
+    });
+  });
+  return results;
+}
+
+export function resolveBoatPortalFollow(bot, ownerInfo) {
+  if (!bot || !bot.entity) return { action: 'none' };
+  const botInBoat = Boolean(String(bot.vehicle?.name || '').toLowerCase().includes('boat'));
+  if (!ownerInfo) {
+    const portal = bot.findBlock?.({
+      point: bot.entity.position,
+      matching: (b) => b && stripNs(b.name) === 'nether_portal',
+      maxDistance: 14,
+    });
+    if (portal) return { action: 'enter_portal', pos: portal.position };
+    return { action: 'none' };
+  }
+  const ownerEnt = ownerInfo.entity;
+  const ownerInBoat = Boolean(String(ownerEnt?.vehicle?.name || '').toLowerCase().includes('boat'));
+  if (ownerInBoat && !botInBoat) {
+    let bestBoat = null;
+    let bestDist = 4.6;
+    for (const ent of Object.values(bot.entities || {})) {
+      if (!ent || !ent.position) continue;
+      if (!String(ent.name || '').toLowerCase().includes('boat')) continue;
+      const d = ent.position.distanceTo(bot.entity.position);
+      if (d < bestDist) {
+        bestDist = d;
+        bestBoat = ent;
+      }
+    }
+    if (bestBoat) return { action: 'mount_boat', boat: bestBoat };
+  }
+  if (botInBoat && !ownerInBoat && bot.entity.position.distanceTo(ownerEnt.position) > 3.5) {
+    return { action: 'dismount_boat' };
+  }
+  return { action: 'none' };
+}
+
 export class CompanionSkills {
   constructor(getBot, store, body, getBuilder = null, getCombat = null) {
     this.getBot = getBot;
@@ -166,6 +258,10 @@ export class CompanionSkills {
         return this.depositChest();
       case 'scan_chests':
         return this.scanChests(safeCount(payload.maxDist, 16, 4, 24));
+      case 'scan_villagers':
+        return this.scanVillagers(String(payload.query || target || ''));
+      case 'trade_villager':
+        return this.tradeVillager(String(payload.query || target || ''), safeCount(payload.count, 1, 1, 16));
       case 'give':
         return this.giveItem(target, count);
       case 'sleep':
@@ -908,6 +1004,84 @@ export class CompanionSkills {
     }
   }
 
+  async scanVillagers(query = '') {
+    const bot = this.getBot();
+    if (!bot || !bot.entity) return { ok: false, error: '实体伙伴尚未连入游戏' };
+    const villagers = Object.values(bot.entities || {})
+      .filter((e) => e && e.position && stripNs(e.name) === 'villager' && e.position.distanceTo(bot.entity.position) <= 14)
+      .sort((a, b) => a.position.distanceTo(bot.entity.position) - b.position.distanceTo(bot.entity.position))
+      .slice(0, 6);
+    if (!villagers.length) {
+      return { ok: false, error: '附近 14 格内没有发现村民' };
+    }
+    const found = [];
+    const qLabel = String(query || '').trim();
+    for (const v of villagers) {
+      let win = null;
+      try {
+        if (bot.entity.position.distanceTo(v.position) > 3.2 && bot.pathfinder?.goto) {
+          await bot.pathfinder.goto(new goals.GoalNear(v.position.x, v.position.y, v.position.z, 2.2));
+        }
+        win = await bot.openVillager?.(v);
+        if (!win) continue;
+        const matches = parseTradeMatches(win.trades || [], qLabel);
+        if (matches.length) {
+          found.push({
+            id: v.id,
+            pos: { x: Math.round(v.position.x), y: Math.round(v.position.y), z: Math.round(v.position.z) },
+            trades: matches.slice(0, 5),
+          });
+        }
+      } catch {
+        // Skip unreachable or busy villager
+      } finally {
+        try { win?.close?.(); } catch {}
+      }
+    }
+    if (!found.length) {
+      const msg = qLabel ? `扫了 ${villagers.length} 位村民，暂未找到「${qLabel}」相关交易` : `扫了 ${villagers.length} 位村民，但暂时没读到可用交易单`;
+      return { ok: true, villagers: [], message: msg };
+    }
+    const first = found[0].trades[0];
+    const summary = qLabel
+      ? `找到 ${found.length} 位卖「${qLabel}」的村民！最近：${first.input} → ${first.output}`
+      : `扫到 ${found.length} 位可交易村民，例如：${first.input} → ${first.output}`;
+    this.store.emitEvent('villager_found', summary);
+    return { ok: true, villagers: found, message: summary };
+  }
+
+  async tradeVillager(query = '', maxTrades = 1) {
+    const bot = this.getBot();
+    if (!bot || !bot.entity) return { ok: false, error: '实体伙伴尚未连入游戏' };
+    const villagers = Object.values(bot.entities || {})
+      .filter((e) => e && e.position && stripNs(e.name) === 'villager' && e.position.distanceTo(bot.entity.position) <= 14)
+      .sort((a, b) => a.position.distanceTo(bot.entity.position) - b.position.distanceTo(bot.entity.position))
+      .slice(0, 6);
+    if (!villagers.length) return { ok: false, error: '附近 14 格内没有发现村民' };
+    for (const v of villagers) {
+      let win = null;
+      try {
+        if (bot.entity.position.distanceTo(v.position) > 3.2 && bot.pathfinder?.goto) {
+          await bot.pathfinder.goto(new goals.GoalNear(v.position.x, v.position.y, v.position.z, 2.2));
+        }
+        win = await bot.openVillager?.(v);
+        if (!win) continue;
+        const matches = parseTradeMatches(win.trades || [], query).filter((t) => !t.disabled);
+        if (!matches.length) continue;
+        const chosen = matches[0];
+        await bot.trade?.(win, chosen.index, Math.max(1, Math.min(16, maxTrades)));
+        const msg = `已完成交易：${chosen.input} → ${chosen.output}（×${maxTrades}）`;
+        this.store.emitEvent('villager_found', msg);
+        return { ok: true, trade: chosen, message: msg };
+      } catch (err) {
+        return { ok: false, error: `交易失败: ${err?.message || err}` };
+      } finally {
+        try { win?.close?.(); } catch {}
+      }
+    }
+    return { ok: false, error: `未找到可交易的「${query || '任意物品'}」村民` };
+  }
+
   tickGuardAndAmbient() {
     const bot = this.getBot();
     if (!bot || !bot.entity) return;
@@ -956,6 +1130,22 @@ export class CompanionSkills {
       if (usedSlots >= 30 && now - this._lastInvWarnAt > 45000) {
         this._lastInvWarnAt = now;
         this.store.emitEvent('inv_full', `矿洞搭子提醒：我背包快满啦（${usedSlots}/36），需要我存箱子吗？`);
+      }
+    }
+
+    // 3.5 Boat mount/dismount & Nether portal follow when in follow mode
+    if (this.mode === 'follow' && !isBuilding && !this.store.inDeepDark) {
+      const ownerInfo = this.store.findOwnerEntity(bot);
+      const bpFollow = resolveBoatPortalFollow(bot, ownerInfo);
+      if (bpFollow.action === 'enter_portal' && bpFollow.pos) {
+        bot.pathfinder?.setGoal?.(new goals.GoalNear(bpFollow.pos.x, bpFollow.pos.y, bpFollow.pos.z, 0));
+      } else if (bpFollow.action === 'mount_boat' && bpFollow.boat) {
+        try { bot.mount?.(bpFollow.boat); } catch {}
+      } else if (bpFollow.action === 'dismount_boat') {
+        try { bot.dismount?.(); } catch {}
+        if (ownerInfo) {
+          bot.pathfinder?.setGoal?.(new goals.GoalFollow(ownerInfo.entity, 2.5), true);
+        }
       }
     }
 

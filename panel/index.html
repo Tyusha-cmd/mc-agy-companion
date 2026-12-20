@@ -261,7 +261,7 @@
         <div class="brand-meta">
           <div class="brand-row">
             <h1 class="brand-title">晓伊 · Atelier HUD</h1>
-            <span class="ver-badge">v4.0 · MC 26.2</span>
+            <span class="ver-badge">v5.0 · MC 26.2</span>
           </div>
           <div class="status-pills">
             <span class="pill info" id="pill-brain">AGY 主脑</span>
@@ -417,6 +417,8 @@
             <button class="chip-btn" id="btn-guard" onclick="botAction({action:'guard'})"><svg class="ic xs"><use href="#i-shield"/></svg>护卫开关</button>
             <button class="chip-btn" onclick="botAction({action:'mine',target:'iron_ore',count:4})"><svg class="ic xs"><use href="#i-pickaxe"/></svg>挖铁矿</button>
             <button class="chip-btn" onclick="botAction({action:'lumber',count:4,seek_forest:true})" title="自动寻林批量砍树（含高树/2×2巨树攀爬）→ 回访捡树苗补种"><svg class="ic xs"><use href="#i-tree"/></svg>砍树补苗</button>
+            <button class="chip-btn" onclick="botAction({action:'scan_villagers'})" title="扫描附近 14 格村民交易单"><svg class="ic xs"><use href="#i-smile"/></svg>查村民</button>
+            <button class="chip-btn" onclick="botAction({action:'clear_mobs',range:18})" title="启动战神模式清理周围怪物"><svg class="ic xs"><use href="#i-sword"/></svg>清怪战神</button>
             <button class="chip-btn" onclick="botAction({action:'torch'})"><svg class="ic xs"><use href="#i-flame"/></svg>插火把</button>
             <button class="chip-btn" onclick="botAction({action:'fish',count:2})"><svg class="ic xs"><use href="#i-fish"/></svg>去钓鱼</button>
             <button class="chip-btn" onclick="botAction({action:'chest'})"><svg class="ic xs"><use href="#i-chest"/></svg>存箱子</button>
@@ -454,8 +456,28 @@
           </button>
         </nav>
 
-        <!-- TAB 1: Overview / Plan Timeline / Waypoints & Memory / 3-Way Inventory / Chat -->
+        <!-- TAB 1: Overview / Scene Presets / Plan Timeline / Waypoints & Memory / 3-Way Inventory / Radar + Chat -->
         <div class="tab-pane active" id="tab-overview">
+          <!-- v5.0 One-Click Scene Preset Bar -->
+          <div class="preset-bar glass">
+            <button class="preset-card active" data-preset="co_op" onclick="applyPreset('co_op')">
+              <span class="preset-ic"><svg class="ic sm"><use href="#i-sparkles"/></svg></span>
+              <span class="preset-body"><strong>日常开黑</strong><small>智能看屏 · 自动护卫</small></span>
+            </button>
+            <button class="preset-card" data-preset="quota_eco" onclick="applyPreset('quota_eco')">
+              <span class="preset-ic"><svg class="ic sm"><use href="#i-leaf"/></svg></span>
+              <span class="preset-body"><strong>极致省额</strong><small>持久轻量副脑 · 关看屏</small></span>
+            </button>
+            <button class="preset-card" data-preset="architect" onclick="applyPreset('architect')">
+              <span class="preset-ic"><svg class="ic sm"><use href="#i-cube"/></svg></span>
+              <span class="preset-body"><strong>生电建造</strong><small>精准放块 · 暂停打怪</small></span>
+            </button>
+            <button class="preset-card" data-preset="cave_miner" onclick="applyPreset('cave_miner')">
+              <span class="preset-ic"><svg class="ic sm"><use href="#i-pickaxe"/></svg></span>
+              <span class="preset-body"><strong>矿洞探险</strong><small>火把避险 · 水桶防摔</small></span>
+            </button>
+          </div>
+
           <!-- Plan Timeline & Chat Composer -->
           <div class="glass card">
             <div class="card-head tight">
@@ -594,17 +616,38 @@
             </div>
           </div>
 
-          <!-- Realtime Chat Feed -->
-          <div class="glass card chat-card">
-            <div class="card-head tight">
-              <div class="title-with-ic">
-                <svg class="ic accent-2"><use href="#i-sparkles"/></svg>
-                <div class="card-title">实时对话与字幕流</div>
+          <!-- v5.0 Tactical 2D Radar + Realtime Chat Feed -->
+          <div class="radar-chat-split">
+            <div class="glass card radar-card">
+              <div class="card-head tight">
+                <div class="title-with-ic">
+                  <svg class="ic accent"><use href="#i-compass"/></svg>
+                  <div class="card-title">2D 战术雷达</div>
+                </div>
+                <span class="pill soft mono" id="radar-range-pill">24m</span>
               </div>
-              <span class="card-sub mono" id="usage-mini">等待对话…</span>
+              <div class="radar-wrap">
+                <canvas id="radar-canvas" width="148" height="148"></canvas>
+              </div>
+              <div class="radar-legend">
+                <span class="rl-dot owner">主人</span>
+                <span class="rl-dot hostile">怪物</span>
+                <span class="rl-dot villager">村民</span>
+                <span class="rl-dot chest">箱子</span>
+                <span class="rl-dot waypoint">坐标</span>
+              </div>
             </div>
-            <div class="chat-feed" id="chat-feed">
-              <div class="empty-tip">还没有对话记录。按 Alt+V 开麦、在 MC 聊天框打字，或在上方直接发送消息即可开始。</div>
+            <div class="glass card chat-card">
+              <div class="card-head tight">
+                <div class="title-with-ic">
+                  <svg class="ic accent-2"><use href="#i-sparkles"/></svg>
+                  <div class="card-title">实时对话与字幕流</div>
+                </div>
+                <span class="card-sub mono" id="usage-mini">等待对话…</span>
+              </div>
+              <div class="chat-feed" id="chat-feed">
+                <div class="empty-tip">还没有对话记录。按 Alt+V 开麦、在 MC 聊天框打字，或在上方直接发送消息即可开始。</div>
+              </div>
             </div>
           </div>
         </div>
@@ -670,7 +713,16 @@
                   <input type="text" id="bili-url-input" placeholder="粘贴 B 站链接或 BV 号" onkeydown="if(event.key==='Enter')parseBilibiliBlueprint()" />
                   <button class="btn primary sm" id="btn-bili-parse" onclick="parseBilibiliBlueprint()">解析</button>
                 </div>
+                <div class="bili-cookie-row">
+                  <input type="password" id="bili-cookie-input" placeholder="可选：填入 B站 Cookie（防风控）" />
+                  <div class="bili-cookie-actions">
+                    <button class="btn xs" type="button" onclick="saveBilibiliCookie()">存 Cookie</button>
+                    <button class="btn xs ghost" type="button" onclick="clearBilibiliCookie()">清除</button>
+                    <span class="pill soft" id="bili-cookie-badge">未配置</span>
+                  </div>
+                </div>
                 <div id="bili-result" class="mini-status hidden" style="margin-top:6px;"></div>
+                <div id="bili-diag" class="bili-diag hidden"></div>
               </div>
 
               <div class="glass card catalog-card">
@@ -792,8 +844,33 @@
           </div>
         </div>
 
-        <!-- TAB 3: Brain / Companion Mode / Voice SFX / Smart Vision / Fallback API -->
+        <!-- TAB 3: Brain / Scene Presets / Context Compaction / Companion Mode / Voice SFX / Smart Vision / Fallback API -->
         <div class="tab-pane" id="tab-brain">
+          <!-- v5.0 Context Compaction + Eco Worker Status Card -->
+          <div class="glass card compact-ctx-card">
+            <div class="card-head tight">
+              <div class="title-with-ic">
+                <svg class="ic accent-2"><use href="#i-refresh"/></svg>
+                <div>
+                  <div class="card-title">自动上下文压缩与持久副脑</div>
+                  <div class="card-sub" id="ctx-status-sub">当前上下文：0 / 36 轮 · 自动压缩 0 次（不断片续接）</div>
+                </div>
+              </div>
+              <div class="btn-group tight">
+                <span class="pill soft mono" id="ctx-eco-pill">持久副脑 0 轮</span>
+                <button class="btn xs primary" type="button" onclick="sendCmd('compact_context')">立即压缩上下文</button>
+              </div>
+            </div>
+            <div class="bar thick"><div class="bar-fill build" id="ctx-prog-bar" style="width:0%"></div></div>
+            <div class="ctx-preset-strip">
+              <span class="mode-lbl">一键场景</span>
+              <button class="wf-chip" data-preset="co_op" onclick="applyPreset('co_op')">日常开黑</button>
+              <button class="wf-chip" data-preset="quota_eco" onclick="applyPreset('quota_eco')">极致省额</button>
+              <button class="wf-chip" data-preset="architect" onclick="applyPreset('architect')">生电建造</button>
+              <button class="wf-chip" data-preset="cave_miner" onclick="applyPreset('cave_miner')">矿洞探险</button>
+            </div>
+          </div>
+
           <!-- Companion Mode & Voice SFX Mode -->
           <div class="glass card">
             <div class="card-head tight">
@@ -926,7 +1003,7 @@
                 <div class="mc-ic"><svg class="ic"><use href="#i-leaf"/></svg></div>
                 <div>
                   <strong>极限省流</strong>
-                  <span>主动巡检分流 Hydrogen-Low 隔离调用，不打断 Helium 主对话缓存</span>
+                  <span>主动巡检分流持久 Hydrogen-Low 副脑，复用缓存且不打断主对话</span>
                 </div>
               </button>
               <button class="mode-card row-mode" data-qsaver="max" onclick="setQuotaSaverMode('max')">

@@ -272,6 +272,7 @@ class PanelServer:
                 route_map = {
                     "/api/config": "update_config",
                     "/api/command": "command",
+                    "/api/preset": "apply_preset",
                     "/api/memory": "memory",
                     "/api/waypoints": "waypoints",
                     "/api/bot/connect": "bot_connect",

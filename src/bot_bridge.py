@@ -58,6 +58,13 @@ FAST_BOT_PATTERNS: list[tuple[re.Pattern[str], dict[str, Any], str]] = [
     (re.compile(r"^(?:近战|贴脸打|近战模式|切近战)$"), {"action": "combat_style", "target": "melee"}, "收到，切换到纯近战跳劈！"),
     (re.compile(r"^(?:自动战斗|战神模式|全能战斗)$"), {"action": "combat_style", "target": "auto"}, "已切回全能战神分怪专精策略！"),
     (re.compile(r"^(?:撤退|快跑|别打了快跑|拉扯)$"), {"action": "retreat"}, "收到，立刻脱离战斗往你这边撤！"),
+    # v5.0: Scene presets & villager trading 0ms fast commands
+    (re.compile(r"^(?:切换开黑模式|日常开黑|开黑模式)$"), {"action": "apply_preset", "preset": "co_op"}, "已切换到「日常开黑」预设！"),
+    (re.compile(r"^(?:切换省额模式|极致省额|省额模式|省流模式)$"), {"action": "apply_preset", "preset": "quota_eco"}, "已切换到「极致省额」预设（不看屏 + 持久轻量副脑）！"),
+    (re.compile(r"^(?:切换生电模式|生电建造|建筑模式)$"), {"action": "apply_preset", "preset": "architect"}, "已切换到「生电建造」预设！"),
+    (re.compile(r"^(?:切换矿洞模式|矿洞探险|探险模式)$"), {"action": "apply_preset", "preset": "cave_miner"}, "已切换到「矿洞探险」预设！"),
+    (re.compile(r"^(?:查村民交易|扫描村民|看看村民卖什么|查村民)$"), {"action": "scan_villagers"}, "我这就去附近扫一圈村民交易单！"),
+    (re.compile(r"^(?:找经验修补|找修补书|找经验修补书)$"), {"action": "scan_villagers", "query": "mending"}, "我去附近村民里找找有没有经验修补～"),
 ]
 
 _CRAFT_RE = re.compile(r"^(?:合成|做个|做一个|帮我做)\s*([^\s，。！？!?,]{1,12})$")

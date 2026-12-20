@@ -49,11 +49,12 @@ export class BotStateStore {
     this.lastNightState = null;
     this.lastLowHpAt = 0;
 
-    // v4.0 reflex stats, mood, chest index, and local waypoint cache
+    // v4.0 / v5.0 reflex stats, mood, chest index, and local waypoint cache
     this.reflexStats = {
       creeperDodges: 0,
       lavaEscapes: 0,
       deepDarkAvoids: 0,
+      mlgSaves: 0,
       unstucks: 0,
       itemsCollected: 0,
       lastReflex: '',
@@ -66,6 +67,7 @@ export class BotStateStore {
       bowShots: 0,
       fireballsDeflected: 0,
       totemSwaps: 0,
+      shieldBreaks: 0,
       activeTactic: '',
       targetName: '',
     };
@@ -325,6 +327,7 @@ export class BotStateStore {
       offhand: null,
       nearbyMobs: [],
       nearbyPlayers: [],
+      radar: { yaw: 0, range: 24, entities: [], points: [] },
       guardEnabled: this.config.guardEnabled,
       autoTorch: this.config.autoTorch,
       autoSleep: this.config.autoSleep,
@@ -403,6 +406,56 @@ export class BotStateStore {
     players.sort((a, b) => a.dist - b.dist);
     base.nearbyMobs = mobs.slice(0, 8);
     base.nearbyPlayers = players.slice(0, 8);
+
+    // v5.0: 2D tactical radar snapshot (relative dx/dz, range 24m entities + 32m chests/waypoints)
+    const radarEntities = [];
+    const ownerLower = String(base.ownerName || this.config.owner || '').toLowerCase();
+    for (const ent of Object.values(bot.entities || {})) {
+      if (!ent || !ent.position || ent === bot.entity) continue;
+      const dx = Math.round((ent.position.x - p.x) * 10) / 10;
+      const dz = Math.round((ent.position.z - p.z) * 10) / 10;
+      if (Math.hypot(dx, dz) > 24) continue;
+      const nm = String(ent.name || ent.displayName || '').toLowerCase();
+      let kind = '';
+      if (ent.type === 'player' && ent.username) {
+        kind = ent.username.toLowerCase() === ownerLower ? 'owner' : 'player';
+      } else if (nm === 'warden') {
+        kind = 'warden';
+      } else if (nm === 'villager') {
+        kind = 'villager';
+      } else if (ent.type === 'hostile') {
+        kind = 'hostile';
+      } else if (ent.type === 'mob') {
+        kind = 'passive';
+      }
+      if (kind) {
+        radarEntities.push({ dx, dz, kind, name: ent.username || nm || kind });
+      }
+    }
+    const radarPoints = [];
+    const curDim = base.dimension.toLowerCase();
+    for (const ch of this._chestMap.values()) {
+      if (ch.dimension !== curDim) continue;
+      const dx = Math.round((ch.x - p.x) * 10) / 10;
+      const dz = Math.round((ch.z - p.z) * 10) / 10;
+      if (Math.hypot(dx, dz) <= 32) {
+        radarPoints.push({ dx, dz, kind: 'chest', label: ch.label || '箱子' });
+      }
+    }
+    for (const wp of this.waypoints.values()) {
+      if (String(wp.dimension || '').toLowerCase() !== curDim) continue;
+      const dx = Math.round((wp.x - p.x) * 10) / 10;
+      const dz = Math.round((wp.z - p.z) * 10) / 10;
+      if (Math.hypot(dx, dz) <= 32) {
+        radarPoints.push({ dx, dz, kind: 'waypoint', label: wp.name });
+      }
+    }
+    base.radar = {
+      yaw: Math.round(Number(bot.entity.yaw || 0) * 1000) / 1000,
+      range: 24,
+      entities: radarEntities.slice(0, 32),
+      points: radarPoints.slice(0, 20),
+    };
 
     return base;
   }

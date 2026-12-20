@@ -166,6 +166,66 @@ QUOTA_SAVER_MODES: dict[str, str] = {
     "max": "全开体验",
 }
 
+SCENE_PRESETS: dict[str, dict[str, Any]] = {
+    "co_op": {
+        "label": "日常开黑",
+        "desc": "均衡陪玩、自动护卫与省流看屏",
+        "values": {
+            "companion_mode": "follow",
+            "vision_mode": "smart",
+            "quota_saver_mode": "balanced",
+            "proactive_enabled": True,
+            "proactive_interval_sec": 25,
+            "local_event_chatter": True,
+            "bot_guard_enabled": True,
+            "survival_reflexes": True,
+            "voice_sfx_mode": "edge_tts",
+        },
+    },
+    "quota_eco": {
+        "label": "极致省额",
+        "desc": "不看屏 + 持久轻量副脑 + 本地播报",
+        "values": {
+            "companion_mode": "follow",
+            "vision_mode": "off",
+            "quota_saver_mode": "eco",
+            "proactive_enabled": True,
+            "proactive_interval_sec": 90,
+            "local_event_chatter": True,
+            "bot_guard_enabled": True,
+            "survival_reflexes": True,
+            "voice_sfx_mode": "animalese",
+        },
+    },
+    "architect": {
+        "label": "生电建造",
+        "desc": "精准还原投影、暂停自动打怪防干扰",
+        "values": {
+            "companion_mode": "builder",
+            "vision_mode": "smart",
+            "quota_saver_mode": "balanced",
+            "build_mode": "precise",
+            "bot_guard_enabled": False,
+            "proactive_enabled": True,
+            "proactive_interval_sec": 45,
+        },
+    },
+    "cave_miner": {
+        "label": "矿洞探险",
+        "desc": "自动插火把 + 深暗避险 + 水桶防摔 + 全怪护卫",
+        "values": {
+            "companion_mode": "miner",
+            "vision_mode": "smart",
+            "quota_saver_mode": "balanced",
+            "bot_guard_enabled": True,
+            "bot_auto_torch": True,
+            "survival_reflexes": True,
+            "proactive_enabled": True,
+            "proactive_interval_sec": 35,
+        },
+    },
+}
+
 
 def default_fallback_providers() -> dict[str, dict[str, Any]]:
     return {
@@ -252,6 +312,9 @@ class CompanionConfig:
     use_json_schema: bool = False
     vision_mode: str = "smart"  # "smart" | "always" | "off"
     quota_saver_mode: str = "balanced"  # "balanced" | "eco" | "max"
+    active_preset: str = "co_op"
+    auto_compact_turns: int = 36
+    bilibili_cookie: str = ""
     local_event_chatter: bool = True
     panel_port: int = 8780
     open_panel_on_start: bool = True
@@ -312,6 +375,10 @@ def config_to_public_dict(cfg: CompanionConfig) -> dict[str, Any]:
         item["api_key"] = ""
         providers[k] = item
     data["fallback_providers"] = providers
+    raw_cookie = str(data.get("bilibili_cookie") or "")
+    data["has_bilibili_cookie"] = bool(raw_cookie)
+    data["bilibili_cookie_masked"] = mask_secret(raw_cookie)
+    data["bilibili_cookie"] = ""
     return data
 
 
@@ -348,6 +415,16 @@ def _validate_merged_dict(merged: dict[str, Any]) -> dict[str, Any]:
 
     qs = str(merged.get("quota_saver_mode") or "balanced").lower().strip()
     merged["quota_saver_mode"] = qs if qs in QUOTA_SAVER_MODES else "balanced"
+
+    ap = str(merged.get("active_preset") or "co_op").lower().strip()
+    merged["active_preset"] = ap if ap in SCENE_PRESETS else "co_op"
+
+    try:
+        merged["auto_compact_turns"] = max(12, min(80, int(merged.get("auto_compact_turns", 36))))
+    except Exception:
+        merged["auto_compact_turns"] = 36
+
+    merged["bilibili_cookie"] = str(merged.get("bilibili_cookie") or "").replace("\r", "").replace("\n", "").strip()
 
     try:
         merged["proactive_interval_sec"] = max(15, min(300, int(merged.get("proactive_interval_sec", 20))))

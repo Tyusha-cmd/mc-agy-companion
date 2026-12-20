@@ -1,4 +1,4 @@
-"""Main coordinator for MC 26.2 AGY Companion v4.0 (Atelier HUD + Reflex Bot + Memory + Craft Planner)."""
+"""Main coordinator for MC 26.2 AGY Companion v5.0 (Atelier HUD + Auto-Compact + Physics Combat + Radar)."""
 
 from __future__ import annotations
 
@@ -40,6 +40,7 @@ from config import (
     MODEL_LABELS,
     PERSONA_LABELS,
     QUOTA_SAVER_MODES,
+    SCENE_PRESETS,
     SKIN_VARIANTS,
     SUPPORTED_EFFORTS,
     VISION_MODE_ALIASES,
@@ -305,6 +306,7 @@ class CompanionApp:
             effort=self.cfg.effort,
             use_json_schema=self.cfg.use_json_schema,
             schema_path=SCHEMA_PATH,
+            max_turns_before_recycle=self.cfg.auto_compact_turns,
             logger=lambda m: self.logger.info(m),
         )
         self.stt = VoiceListener(
@@ -330,6 +332,7 @@ class CompanionApp:
                 "get_logs": self._panel_get_logs,
                 "update_config": self._panel_update_config,
                 "command": self._panel_command,
+                "apply_preset": self._panel_apply_preset,
                 "memory": self._panel_memory,
                 "waypoints": self._panel_waypoints,
                 "bot_connect": self._panel_bot_connect,
@@ -502,7 +505,7 @@ class CompanionApp:
         badge = "默认静音" if not self.listening else "正在收音"
         hint = f"{max(1, round(duration_ms / 1000))}秒后自动隐藏" if duration_ms > 0 else ""
         self.hud.show_guide(
-            title="晓伊 · MC 26.2 陪玩 v4.0 已就绪",
+            title="晓伊 · MC 26.2 陪玩 v5.0 已就绪",
             badge=badge,
             hint=hint,
             rows=rows,
@@ -606,6 +609,12 @@ class CompanionApp:
         fast = match_fast_bot_command(text)
         if fast is not None:
             action_payload, ack = fast
+            if action_payload.get("action") == "apply_preset":
+                preset_id = str(action_payload.get("preset") or "co_op")
+                out = self._panel_apply_preset({"preset": preset_id})
+                reply = ack if out.get("ok") else (out.get("error") or ack)
+                self._speak_async_if_idle(reply, engine="0ms场景预设", send_to_mc=False)
+                return
             if action_payload.get("action") == "set_voice_sfx":
                 mode = str(action_payload.get("mode") or "animalese")
                 if mode in VOICE_SFX_MODES:
@@ -781,11 +790,11 @@ class CompanionApp:
 
                 if self.cfg.quota_saver_mode == "eco" and req.source == "proactive":
                     self._quota_stats["eco_routed"] += 1
-                    raw_eco = self.brain.ask_isolated(prompt, timeout_sec=35.0, model_override="gemini-4-hydrogen", effort_override="low")
+                    raw_eco = self.brain.ask_eco(prompt, timeout_sec=35.0, model="gemini-4-hydrogen", effort="low")
                     reply, ctrl, meta = "", {}, {"status": "SUCCESS", "raw_response": raw_eco, "duration_sec": 0.0, "usage": {}}
                     r0, c0, _ba0, _em0 = parse_full_envelope(raw_eco)
                     reply, ctrl = r0, c0
-                    engine_label = "AGY Eco(H-Low)"
+                    engine_label = "AGY Eco(持久H-Low)"
                 else:
                     reply, ctrl, meta = self.brain.ask(prompt)
                     engine_label = f"AGY {self._model_short()}"
@@ -945,10 +954,11 @@ class CompanionApp:
                                 self._last_local_chatter = now
                                 self._quota_stats["local_0ms_handled"] += 1
                                 self._speak_async_if_idle(txt, engine="0ms避险", send_to_mc=False)
-                        elif kind in ("fireball_deflect", "totem_saved", "creaking_heart", "lumber_done", "combat_kill"):
+                        elif kind in ("fireball_deflect", "totem_saved", "creaking_heart", "lumber_done", "combat_kill", "mlg_save", "shield_break", "enderman_roof", "villager_found", "dimension_change"):
                             self._quota_stats["local_0ms_handled"] += 1
-                            color = "#22D3EE" if kind == "fireball_deflect" else "#34D399"
-                            self._notify(f"⚔ {txt}", chime="happy", color=color)
+                            color = "#22D3EE" if kind in ("fireball_deflect", "mlg_save", "dimension_change") else "#34D399"
+                            icon = "💧" if kind == "mlg_save" else ("🧭" if kind == "dimension_change" else ("🧑‍🌾" if kind == "villager_found" else "⚔"))
+                            self._notify(f"{icon} {txt}", chime="happy", color=color)
                             if self.cfg.local_event_chatter and kind != "combat_kill" and (now - self._last_local_chatter > 10.0):
                                 self._last_local_chatter = now
                                 self._speak_async_if_idle(txt, engine="0ms战报", send_to_mc=False)
@@ -1026,6 +1036,9 @@ class CompanionApp:
             "voice_sfx_mode": self.cfg.voice_sfx_mode,
             "survival_reflexes": self.cfg.survival_reflexes,
             "quota_saver_mode": self.cfg.quota_saver_mode,
+            "active_preset": self.cfg.active_preset,
+            "scene_presets": SCENE_PRESETS,
+            "context_stats": self.brain.get_context_stats(),
             "quota_stats": {
                 **self._quota_stats,
                 "delta_chars_saved": self.bot_bridge.delta_chars_saved,
@@ -1166,6 +1179,20 @@ class CompanionApp:
                 if qs in QUOTA_SAVER_MODES:
                     self.cfg.quota_saver_mode = qs
                     self._idle_vision_streak = 0
+            elif k == "active_preset":
+                ap = str(v).lower().strip()
+                if ap in SCENE_PRESETS:
+                    self.cfg.active_preset = ap
+            elif k == "auto_compact_turns":
+                turns = max(12, min(80, int(v)))
+                self.cfg.auto_compact_turns = turns
+                self.brain.max_turns_before_recycle = turns
+            elif k == "clear_bilibili_cookie" and bool(v):
+                self.cfg.bilibili_cookie = ""
+            elif k == "bilibili_cookie" and isinstance(v, str):
+                cleaned_ck = v.replace("\r", "").replace("\n", "").strip()
+                if cleaned_ck:
+                    self.cfg.bilibili_cookie = cleaned_ck
             elif k == "hud_enabled":
                 self.cfg.hud_enabled = bool(v)
                 self.hud.set_visible(self.cfg.hud_enabled)
@@ -1215,6 +1242,23 @@ class CompanionApp:
         self._refresh_status()
         return {"ok": True, "config": config_to_public_dict(self.cfg)}
 
+    def _panel_apply_preset(self, body: dict[str, Any]) -> dict[str, Any]:
+        preset_id = str(body.get("preset") or body.get("id") or "").lower().strip()
+        preset = SCENE_PRESETS.get(preset_id)
+        if not preset:
+            return {"ok": False, "error": f"未知场景预设: {preset_id}"}
+        vals = dict(preset.get("values") or {})
+        vals["active_preset"] = preset_id
+        out = self._panel_update_config(vals)
+        label = str(preset.get("label") or preset_id)
+        self._notify(f"✨ 已切换场景预设：{label}", chime="change", color="#34D399")
+        return {
+            **out,
+            "preset": preset_id,
+            "label": label,
+            "message": f"已切换到「{label}」",
+        }
+
     def _panel_command(self, body: dict[str, Any]) -> dict[str, Any]:
         action = str(body.get("action") or "")
         if action == "toggle_mic":
@@ -1229,6 +1273,10 @@ class CompanionApp:
         if action == "reset_session":
             self._reset_session()
             return {"ok": True, "message": "对话记忆已清空"}
+        if action == "compact_context":
+            res = self.brain.compact_conversation(use_model=True)
+            self._notify(f"🗜 上下文已压缩并无缝续接（第 {res['compaction_count']} 次）", chime="change", color="#38BDF8")
+            return {**res, "context_stats": self.brain.get_context_stats(), "message": "上下文已压缩并无缝续接"}
         if action == "show_guide":
             self.show_guide(duration_ms=9500)
             return {"ok": True, "message": "已重放快捷键引导"}
@@ -1488,7 +1536,12 @@ class CompanionApp:
         def _ask_bili_architect(prompt: str) -> str:
             return self.brain.ask_isolated(prompt, timeout_sec=65.0)
 
-        res = resolve_bilibili_blueprint(url, ask_architect_fn=_ask_bili_architect, allow_ai_draft=allow_draft)
+        res = resolve_bilibili_blueprint(
+            url,
+            ask_architect_fn=_ask_bili_architect,
+            allow_ai_draft=allow_draft,
+            cookie=self.cfg.bilibili_cookie,
+        )
         if res.get("ok") and res.get("blueprint"):
             bp_sum = res["blueprint"]
             with self._bp_lock:
@@ -1588,7 +1641,7 @@ class CompanionApp:
             if self._did_shutdown:
                 return
             self._did_shutdown = True
-        self.logger.info("Shutting down MC AGY Companion v4.0...")
+        self.logger.info("Shutting down MC AGY Companion v5.0...")
         self._stop_event.set()
         self.bot_bridge.disconnect()
         self.panel.stop()
@@ -1612,7 +1665,7 @@ def run_self_test() -> int:
     hud = CompanionHUD()
     hud.init_window()
     hud.set_status("已静音  ·  智能省流  ·  Helium Med", border_color="#34D399", dot_color="#34D399", pulse=True)
-    hud.show_toast("自检 Toast 正常 · v4.0 控制台就绪", duration_ms=1000, border_color="#38BDF8")
+    hud.show_toast("自检 Toast 正常 · v5.0 控制台就绪", duration_ms=1000, border_color="#38BDF8")
     hud.pump_once()
     hud.destroy()
     print("SELF-TEST HUD: OK")

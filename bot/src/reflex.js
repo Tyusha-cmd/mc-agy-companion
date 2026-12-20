@@ -179,6 +179,26 @@ export function hardenMovements(bot, Movements) {
   return mv;
 }
 
+export function shouldTriggerWaterMlg(bot, isNether = false) {
+  if (isNether || !bot || !bot.entity) return { should: false };
+  if (bot.entity.onGround) return { should: false };
+  const vy = Number(bot.entity.velocity?.y ?? 0);
+  if (vy > -0.52) return { should: false };
+  const waterBucket = (bot.inventory?.items?.() || []).find((it) => it.name === 'water_bucket' && it.count > 0);
+  if (!waterBucket) return { should: false };
+  const pos = bot.entity.position;
+  for (let dy = 1; dy <= 5; dy++) {
+    const blk = bot.blockAt?.(pos.offset(0, -dy, 0));
+    if (!blk) continue;
+    const nm = String(blk.name || '').toLowerCase();
+    if (nm.includes('water')) return { should: false };
+    if (blk.boundingBox === 'block' || (nm !== 'air' && nm !== 'cave_air' && nm !== 'void_air' && !nm.includes('lava'))) {
+      return { should: true, groundBlock: blk, waterBucket, dist: dy };
+    }
+  }
+  return { should: false };
+}
+
 export class SurvivalReflex {
   constructor(getBot, store, getBuilder, getSkills = null) {
     this.getBot = getBot;
@@ -198,6 +218,36 @@ export class SurvivalReflex {
     this._lastLavaEscapeAt = 0;
     this._lastCreeperDodgeAt = 0;
     this._lastEatAt = 0;
+    this._lastMlgAt = 0;
+  }
+
+  tryWaterMlg() {
+    const bot = this.getBot();
+    if (!bot || !bot.entity || !this.store.connected || !this.store.config.survivalReflexes) return false;
+    const now = Date.now();
+    if (now - this._lastMlgAt < 2200) return false;
+    const dim = String(bot.game?.dimension || 'minecraft:overworld').toLowerCase();
+    const isNether = dim.includes('nether');
+    const check = shouldTriggerWaterMlg(bot, isNether);
+    if (!check.should) return false;
+    this._lastMlgAt = now;
+    const yaw = Number(bot.entity.yaw || 0);
+    Promise.resolve(bot.equip?.(check.waterBucket, 'hand'))
+      .then(() => bot.look?.(yaw, -Math.PI / 2, true))
+      .then(() => bot.activateItem?.())
+      .then(() => {
+        setTimeout(() => {
+          try {
+            Promise.resolve(bot.look?.(bot.entity?.yaw ?? yaw, -Math.PI / 2, true))
+              .then(() => bot.activateItem?.())
+              .catch(() => {});
+          } catch {}
+        }, 420);
+      })
+      .catch(() => {});
+    this.store.recordReflex?.('mlgSaves', '水桶MLG防摔');
+    this.store.emitEvent?.('mlg_save', '极限水桶落地保命成功！');
+    return true;
   }
 
   _isCreeperSwelling(ent) {
@@ -260,6 +310,8 @@ export class SurvivalReflex {
 
     const now = Date.now();
     this._releaseShieldIfNeeded(bot);
+    // 0. Priority #0: Water Bucket MLG fall-damage rescue
+    if (this.tryWaterMlg()) return true;
     const pos = bot.entity.position;
     const dim = String(bot.game?.dimension || 'minecraft:overworld').toLowerCase();
     const isNether = dim.includes('nether');
@@ -279,7 +331,7 @@ export class SurvivalReflex {
         const wBucket = bot.inventory?.items().find((it) => it.name === 'water_bucket');
         if (wBucket) {
           bot.equip(wBucket, 'hand')
-            .then(() => bot.look(bot.entity.yaw, Math.PI / 2, true))
+            .then(() => bot.look(bot.entity.yaw, -Math.PI / 2, true))
             .then(() => bot.activateItem())
             .catch(() => {});
           this.store.emitEvent('lava_escape', '着火啦！赶紧倒水灭火！');

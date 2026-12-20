@@ -170,6 +170,7 @@ function setTheme(theme, persist = true) {
     b.classList.toggle('active', b.dataset.themeSet === t);
   });
   if (currentBp?.layer) drawLayerCanvas(currentBp.layer);
+  if (stateCache) drawRadar(stateCache.bot?.radar || stateCache.bot_state?.radar, Boolean(stateCache.bot?.inDeepDark), Boolean(stateCache.bot?.connected || stateCache.bot_state?.connected));
 }
 
 // ==================== Articulated CSS3D Minecraft Slim Rig ====================
@@ -618,6 +619,37 @@ function renderState(s) {
 
   const qsaver = s.quota_saver_mode || cfg.quota_saver_mode || 'balanced';
   document.querySelectorAll('[data-qsaver]').forEach((b) => b.classList.toggle('active', b.dataset.qsaver === qsaver));
+
+  // v5.0: One-click Scene Presets active highlight (Overview + Brain mirror)
+  const activePreset = s.active_preset || cfg.active_preset || 'co_op';
+  document.querySelectorAll('[data-preset]').forEach((b) => b.classList.toggle('active', b.dataset.preset === activePreset));
+
+  // v5.0: Context Compaction & Persistent Eco Worker telemetry
+  const ctx = s.context_stats || {};
+  const ctxTurn = Number(ctx.turn_count || 0);
+  const ctxMax = Math.max(12, Number(ctx.max_turns || cfg.auto_compact_turns || 36));
+  const ctxComp = Number(ctx.compaction_count || 0);
+  const ctxEco = Number(ctx.eco_turns || 0);
+  const ctxSub = document.getElementById('ctx-status-sub');
+  if (ctxSub) {
+    ctxSub.textContent = `当前上下文：${ctxTurn} / ${ctxMax} 轮 · 自动压缩 ${ctxComp} 次${ctx.has_summary ? '（已挂载交接摘要）' : ''}`;
+  }
+  const ctxBar = document.getElementById('ctx-prog-bar');
+  if (ctxBar) ctxBar.style.width = `${Math.min(100, Math.round((ctxTurn / ctxMax) * 100))}%`;
+  const ctxEcoPill = document.getElementById('ctx-eco-pill');
+  if (ctxEcoPill) ctxEcoPill.textContent = `持久副脑 ${ctxEco} 轮`;
+
+  // v5.0: Bilibili Cookie status badge (masked only)
+  const ckBadge = document.getElementById('bili-cookie-badge');
+  if (ckBadge) {
+    const hasCk = Boolean(cfg.has_bilibili_cookie);
+    ckBadge.textContent = hasCk ? '已配置 Cookie' : '未配置';
+    ckBadge.className = 'pill ' + (hasCk ? 'ok' : 'soft');
+  }
+
+  // v5.0: Live 2D Tactical Radar
+  drawRadar(botState.radar || bot.radar || null, Boolean(botState.inDeepDark || bot.inDeepDark), connected);
+
   const qStats = s.quota_stats || {};
   const qPill = document.getElementById('quota-stats-pill');
   if (qPill) {
@@ -638,9 +670,10 @@ function renderState(s) {
     const dodges = Number(rStats.creeperDodges || 0);
     const lava = Number(rStats.lavaEscapes || 0);
     const dd = Number(rStats.deepDarkAvoids || 0);
+    const mlg = Number(rStats.mlgSaves || 0);
     const kills = Number(cStats.kills || 0);
-    rPill.textContent = (dodges || lava || dd || kills)
-      ? `防爆 ${dodges} · 岩浆 ${lava} · 深暗 ${dd} · 战果 ${kills}`
+    rPill.textContent = (dodges || lava || dd || mlg || kills)
+      ? `防爆 ${dodges} · 水桶 ${mlg} · 深暗 ${dd} · 战果 ${kills}`
       : '避险与战神待命中';
   }
 
@@ -1395,6 +1428,7 @@ async function generateAiBlueprint() {
 async function parseBilibiliBlueprint() {
   const inp = document.getElementById('bili-url-input');
   const box = document.getElementById('bili-result');
+  const diagBox = document.getElementById('bili-diag');
   const url = (inp?.value || '').trim();
   if (!url) return toast('请先粘贴 B 站视频链接或 BV 号', true);
   const btn = document.getElementById('btn-bili-parse');
@@ -1402,13 +1436,21 @@ async function parseBilibiliBlueprint() {
   btn.textContent = '解析中…';
   if (box) {
     box.classList.remove('hidden');
-    box.textContent = '正在抓取简介与置顶评论投影链接…';
+    box.textContent = '正在使用 WBI 签名抓取简介、置顶评论与字幕…';
+  }
+  if (diagBox) {
+    diagBox.classList.add('hidden');
+    diagBox.textContent = '';
   }
   try {
     const out = await api('/api/schematics/bilibili', {
       method: 'POST',
       body: JSON.stringify({ url, allow_ai_draft: true }),
     });
+    if (diagBox && Array.isArray(out.diagnostics) && out.diagnostics.length) {
+      diagBox.classList.remove('hidden');
+      diagBox.textContent = '⚠ 抓取诊断：' + out.diagnostics.join('；');
+    }
     if (out.channel === 'cloud_links' && Array.isArray(out.links)) {
       if (box) {
         box.replaceChildren();
@@ -1436,7 +1478,7 @@ async function parseBilibiliBlueprint() {
       toast('已提取 UP 主投影网盘链接！');
     } else if (out.blueprint?.id) {
       if (box) {
-        box.textContent = out.warning || out.message || '已导入蓝图！';
+        box.textContent = (out.warning || out.message || '已导入蓝图！') + (out.cover_used ? '（已结合视频封面视觉参考）' : '');
       }
       toast(out.message || '解析成功！');
       await loadSchematics(true);
@@ -1451,6 +1493,180 @@ async function parseBilibiliBlueprint() {
     btn.disabled = false;
     btn.textContent = '解析';
   }
+}
+
+async function saveBilibiliCookie() {
+  const inp = document.getElementById('bili-cookie-input');
+  const val = (inp?.value || '').trim();
+  if (!val) return toast('请先粘贴 B 站 Cookie', true);
+  try {
+    await api('/api/config', { method: 'POST', body: JSON.stringify({ bilibili_cookie: val }) });
+    if (inp) inp.value = '';
+    toast('已加密保存 B 站 Cookie（界面仅显示脱敏状态）');
+    await refreshState();
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
+async function clearBilibiliCookie() {
+  try {
+    await api('/api/config', { method: 'POST', body: JSON.stringify({ clear_bilibili_cookie: true }) });
+    const inp = document.getElementById('bili-cookie-input');
+    if (inp) inp.value = '';
+    toast('已清除 B 站 Cookie');
+    await refreshState();
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
+async function applyPreset(presetId) {
+  try {
+    const out = await api('/api/preset', { method: 'POST', body: JSON.stringify({ preset: presetId }) });
+    toast(out.message || '已切换场景预设');
+    formHydrated = false;
+    await refreshState();
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
+function drawRadar(radar, inDeepDark, connected) {
+  const canvas = document.getElementById('radar-canvas');
+  if (!canvas) return;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  const W = canvas.width;
+  const H = canvas.height;
+  const cx = W / 2;
+  const cy = H / 2;
+  const R = Math.min(cx, cy) - 10;
+  const range = Number(radar?.range || 24);
+  const scale = R / range;
+  const tc = getThemeColors();
+  const cs = getComputedStyle(document.documentElement);
+  const accent = cs.getPropertyValue('--accent').trim() || '#34f5c5';
+  const accent2 = cs.getPropertyValue('--accent-2').trim() || '#5ce1ff';
+  const warn = '#f59e0b';
+  const danger = '#fb7185';
+  const villagerCol = '#a78bfa';
+
+  ctx.clearRect(0, 0, W, H);
+  ctx.fillStyle = tc.canvasBg;
+  ctx.fillRect(0, 0, W, H);
+
+  // Concentric range rings (8m / 16m / 24m)
+  [1 / 3, 2 / 3, 1].forEach((frac) => {
+    ctx.beginPath();
+    ctx.arc(cx, cy, R * frac, 0, Math.PI * 2);
+    ctx.strokeStyle = inDeepDark ? 'rgba(251,113,133,0.38)' : tc.grid;
+    ctx.lineWidth = frac === 1 ? 1.4 : 1;
+    ctx.stroke();
+  });
+
+  // Crosshairs
+  ctx.strokeStyle = tc.grid;
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(cx - R, cy); ctx.lineTo(cx + R, cy);
+  ctx.moveTo(cx, cy - R); ctx.lineTo(cx, cy + R);
+  ctx.stroke();
+
+  // Cardinal ticks
+  ctx.fillStyle = tc.text;
+  ctx.font = 'bold 9.5px "JetBrains Mono", Consolas, monospace';
+  ctx.textAlign = 'center';
+  ctx.fillText('N', cx, 11);
+  ctx.fillText('S', cx, H - 3);
+  ctx.fillText('W', 6, cy + 3);
+  ctx.fillText('E', W - 6, cy + 3);
+
+  const rangePill = document.getElementById('radar-range-pill');
+  if (rangePill) {
+    rangePill.textContent = inDeepDark ? '⚠ 深暗避险' : (connected ? `${range}m 实时` : '离线预览');
+    rangePill.className = 'pill mono ' + (inDeepDark ? 'err' : (connected ? 'ok' : 'soft'));
+  }
+
+  if (!connected) {
+    ctx.fillStyle = tc.text;
+    ctx.globalAlpha = 0.72;
+    ctx.font = '600 11px sans-serif';
+    ctx.fillText('连接伙伴后显示实时态势', cx, cy + 28);
+    ctx.globalAlpha = 1;
+  }
+
+  // Bot heading cone & center dot
+  const yaw = Number(radar?.yaw || 0);
+  const headingAngle = -yaw - Math.PI / 2;
+  ctx.beginPath();
+  ctx.moveTo(cx, cy);
+  ctx.arc(cx, cy, R * 0.42, headingAngle - 0.36, headingAngle + 0.36);
+  ctx.closePath();
+  ctx.fillStyle = inDeepDark ? 'rgba(251,113,133,0.16)' : 'rgba(52,245,197,0.14)';
+  ctx.fill();
+
+  // Static points: chests & waypoints
+  for (const pt of (radar?.points || [])) {
+    const px = cx + Number(pt.dx || 0) * scale;
+    const py = cy + Number(pt.dz || 0) * scale;
+    if (Math.hypot(px - cx, py - cy) > R - 3) continue;
+    if (pt.kind === 'chest') {
+      ctx.fillStyle = warn;
+      ctx.fillRect(px - 3, py - 3, 6, 6);
+    } else {
+      ctx.strokeStyle = accent2;
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(px, py - 4); ctx.lineTo(px + 4, py); ctx.lineTo(px, py + 4); ctx.lineTo(px - 4, py);
+      ctx.closePath();
+      ctx.stroke();
+    }
+  }
+
+  // Dynamic entities
+  for (const ent of (radar?.entities || [])) {
+    const ex = cx + Number(ent.dx || 0) * scale;
+    const ey = cy + Number(ent.dz || 0) * scale;
+    if (Math.hypot(ex - cx, ey - cy) > R - 3) continue;
+    ctx.beginPath();
+    if (ent.kind === 'warden') {
+      ctx.arc(ex, ey, 6, 0, Math.PI * 2);
+      ctx.fillStyle = '#ef4444';
+      ctx.fill();
+      ctx.strokeStyle = '#fecaca';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+    } else if (ent.kind === 'owner') {
+      ctx.arc(ex, ey, 4.5, 0, Math.PI * 2);
+      ctx.fillStyle = accent2;
+      ctx.fill();
+    } else if (ent.kind === 'hostile') {
+      ctx.arc(ex, ey, 3.6, 0, Math.PI * 2);
+      ctx.fillStyle = danger;
+      ctx.fill();
+    } else if (ent.kind === 'villager') {
+      ctx.arc(ex, ey, 3.6, 0, Math.PI * 2);
+      ctx.fillStyle = villagerCol;
+      ctx.fill();
+    } else if (ent.kind === 'player') {
+      ctx.arc(ex, ey, 3.8, 0, Math.PI * 2);
+      ctx.fillStyle = '#38bdf8';
+      ctx.fill();
+    } else {
+      ctx.arc(ex, ey, 2.2, 0, Math.PI * 2);
+      ctx.fillStyle = tc.text;
+      ctx.globalAlpha = 0.65;
+      ctx.fill();
+      ctx.globalAlpha = 1;
+    }
+  }
+
+  // Center marker (Xiaoyi)
+  ctx.beginPath();
+  ctx.arc(cx, cy, 4, 0, Math.PI * 2);
+  ctx.fillStyle = accent;
+  ctx.fill();
 }
 
 async function startBuildCurrent() {

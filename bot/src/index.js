@@ -135,6 +135,24 @@ function connectBot() {
     setTimeout(() => body.triggerEmote('wave').catch(() => {}), 900);
   });
 
+  instance.on('respawn', () => {
+    const dim = String(instance.game?.dimension || 'minecraft:overworld');
+    try {
+      const safeMove = hardenMovements(instance, Movements);
+      instance.pathfinder.setMovements(safeMove);
+      if (instance.collectBlock) {
+        instance.collectBlock.movements = safeMove;
+      }
+    } catch {}
+    store.inDeepDark = false;
+    store.emitEvent('dimension_change', `已切换维度至 ${dim.replace(/^minecraft:/, '')}`);
+    if (skills.mode === 'follow') {
+      setTimeout(() => {
+        try { skills.followOwner(); } catch {}
+      }, 1200);
+    }
+  });
+
   instance.on('playerCollect', (collector) => {
     if (collector === instance.entity && builder.getStatus().status !== 'building') {
       equipBestArmor(instance).catch(() => {});
@@ -208,6 +226,13 @@ function connectBot() {
     console.log('[BOT] Disconnected:', reason);
   });
 }
+
+// 50ms ultra-light fall-watcher for 20Hz Water Bucket MLG rescue (0 work when grounded)
+timers.push(setInterval(() => {
+  if (store.connected && bot?.entity && !bot.entity.onGround && (bot.entity.velocity?.y ?? 0) <= -0.48) {
+    try { reflex.tryWaterMlg(); } catch {}
+  }
+}, 50));
 
 // 250ms zero-LLM survival reflex + all-mob tactical combat loop (reflex always preempts combat!)
 timers.push(setInterval(() => {

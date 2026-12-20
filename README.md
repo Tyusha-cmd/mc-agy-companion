@@ -1,6 +1,6 @@
-# MC AGY Companion v4.2
+# MC AGY Companion v5.0
 
-> 基于 **Antigravity CLI (`agy`)** + **Zero-CDN 三主题 Atelier 独立桌面控制台** + **全怪物 PvE 战神引擎（40 种怪物专精 / 0 AGY 额度）** + **B 站教程双通道投影解析** + **零损智商 AGY 额度省流策略** + **自动寻林伐木（高树搭柱 / 2×2 螺旋 / 滚动 3 棵吸苗）** + **深暗之域五层潜行避险** 的 Minecraft 26.2 全能陪玩搭子。
+> 基于 **Antigravity CLI (`agy`)** + **自动上下文压缩续接 & 持久轻量副脑** + **Zero-CDN 三主题 Atelier 控制台（含一键场景预设 & 2D 实时战术雷达）** + **全怪物 PvE 战神引擎（真实下落帧跳劈 / 1050ms 满蓄力弹道弓 / 斧破盾 / 末影人安全棚）** + **水桶 MLG 20Hz 防摔** + **B 站 WBI 签名双通道投影解析（含封面视觉参考）** + **下界门/坐船跟随 & 村民交易助手** 的 Minecraft 26.2 全能陪玩搭子。
 
 ![Control Panel Preview](assets/panel_preview.png)
 
@@ -14,7 +14,20 @@
 - **随时唤起**：游戏内或桌面随时按 **`Alt+P`**。
 - **托盘菜单**：右键系统托盘图标 → 点击加粗默认项 **`打开独立控制面板 (Alt+P)`**。
 
-## v4.2 新增亮点（零额外 MC 物品 / 0 显存 / 纯 JS）
+## v5.0 核心升级（彻底解决上下文断片、战斗物理与风控短板）
+
+- **自动上下文压缩续接 (`src/agy_brain.py`)**：告别第 40 轮硬重置失忆！默认第 36 轮自动触发滚动摘要压缩（离线/失败自动降级本地结构化摘要），新会话首轮自动挂载 `[CONVERSATION_HANDOFF_SUMMARY]` 无缝续接；控制台「大脑」页支持进度条查看与 **「立即压缩上下文」**。
+- **持久轻量副脑 (`ask_eco`)**：修复旧版 `eco` 模式每轮冷启动丢缓存的坑！主动巡检改由独立持久 `Hydrogen-Low` 子进程承载，复用系统提示词 Prompt Cache 并携带主会话摘要。
+- **一键场景预设 (`SCENE_PRESETS` / `POST /api/preset`)**：把 8 组分散参数收口成 4 个场景卡片——**`日常开黑`** / **`极致省额`** / **`生电建造`** / **`矿洞探险`**，支持面板一键切换与 0ms 语音指令（如 `切换省额模式`）。
+- **真实 MC 物理战斗修复 (`bot/src/combat.js`)**：
+  - **两阶段真下落帧跳劈暴击**：起跳帧不挥刀，精准等到 `!onGround && velocity.y < -0.04` 下落帧触发 1.5× 暴击；
+  - **1050ms 满蓄力弹道弓 + 连续追瞄**：拉弓期间每 tick 按 `solveBallisticAim` 重算目标提前量直到满蓄力释放；
+  - **斧头破盾** + **末影人 2 格头顶安全棚**（自动搭方块卡身位）。
+- **极限水桶 MLG 防摔与岩浆俯仰修复 (`bot/src/reflex.js`, `bot/src/index.js`)**：修复岩浆倒水俯仰角 Bug（`Math.PI/2` → `-Math.PI/2` 朝脚下）；新增 **20Hz 坠落监测水桶 MLG 救命**（下界自动禁用），落地后自动收水。
+- **B 站 WBI 动态签名 + 可选 Cookie + 封面多模态参考 (`src/bilibili_blueprint.py`)**：纯标准库实现 `w_rid/wts` 签名、透传 `-352/-403/412` 风控诊断提示、支持脱敏保存可选 Cookie、修复通道 B 调用函数名 Bug 并自动附带视频封面供 AI 草图参考外观配色。
+- **长途跟随不断线 + 村民交易助手 + 2D 实时战术雷达 (`bot/src/skills.js`, `bot/src/state.js`, `panel/`)**：监听 `respawn` 维度切换自动跟进下界传送门、主人划船自动上下船；支持 `查村民交易` / `找经验修补`（中文附魔别名 + `try/finally` 关闭交易窗）；总览页内置 Zero-CDN Canvas **2D 实时战术雷达**（适配三套主题，显示主人/怪物/监守者/村民/箱子/坐标与朝向锥）。
+
+## v4.2 已有亮点（零额外 MC 物品 / 0 显存 / 纯 JS）
 
 - **全怪物 PvE 战神战斗引擎 (`bot/src/combat.js`，0 AGY 额度消耗)**：借鉴 `minecraftHawkEye`（抛物线重力/阻力迭代弹道预判）与 `mineflayer-custom-pvp`（1.9+ 蓄力冷却、跳劈 1.5× 暴击、W-Tap 疾跑击退、举盾走位），内置 **40 种怪物分怪专精策略**：
   - 监守者 `warden` 绝对避战交由深暗之域潜行撤离；嘎吱怪 `creaking` 自动找并拆毁 `creaking_heart` 核心；旋风人 `breeze` 免疫箭矢强制纯近战；恶魂火球 / 潜影贝追踪弹自动反打弹反；苦力怕风筝+举盾；末影人防对视修脚；女巫/洞穴蜘蛛/凋灵骷髅/远古守卫者自动喝牛奶解异常；血量 ≤9 自动切副手不死图腾 + 金苹果 + 抗火药水；≥3 只群怪防包围拉扯。
@@ -99,7 +112,7 @@ mc-agy-companion/
 ├── panel/                    # Zero-CDN 三主题 Atelier 控制台（index.html / styles.css / app.js）
 ├── scripts/                  # setup.ps1 / build_3d_skins.py / setup_cpm.py / setup_viaproxy.py / build_mc_kb.py
 ├── src/                      # main / memory_store / craft_planner / plan_runner / schematic_parser / ...
-├── tests/                    # test_v4_regression.py（23 项回归测试）
+├── tests/                    # test_v4_regression.py (26项) / test_v5_regression.py (6项)
 └── tools/                    # mc_kb_lookup.py / mc_save_info.py（严格只读）
 ```
 

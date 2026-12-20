@@ -1793,10 +1793,181 @@ kbd {
   * { transition-duration: 0.01ms !important; }
 }
 
+/* ==================== v5.0: Scene Presets, 2D Radar, Context Compaction & Bilibili WBI ==================== */
+.preset-bar {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  padding: 7px 8px;
+}
+.preset-card {
+  appearance: none;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  border: 1px solid var(--border);
+  background: var(--surface-soft);
+  color: var(--text);
+  border-radius: 12px;
+  padding: 6px 10px;
+  text-align: left;
+  cursor: pointer;
+  font-family: inherit;
+  min-width: 0;
+  transition: all 0.16s ease;
+}
+.preset-card:hover {
+  border-color: var(--ok-bd);
+  background: var(--ok-bg);
+  transform: translateY(-1px);
+}
+.preset-card.active {
+  border-color: var(--accent);
+  background: var(--ok-bg);
+  box-shadow: 0 0 0 1px var(--ok-bd), 0 4px 16px rgba(0, 0, 0, 0.12);
+}
+.preset-ic {
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  background: var(--surface-strong);
+  border: 1px solid var(--border);
+  color: var(--accent-text);
+}
+.preset-body {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.preset-body strong {
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.preset-body small {
+  font-size: 10px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.radar-chat-split {
+  display: grid;
+  grid-template-columns: 194px minmax(0, 1fr);
+  gap: 10px;
+  align-items: stretch;
+}
+.radar-card {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 9px 10px;
+}
+.radar-wrap {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  padding: 0;
+}
+#radar-canvas {
+  width: 148px;
+  height: 148px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  box-shadow: inset 0 0 16px rgba(0, 0, 0, 0.22);
+}
+.radar-legend {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px 9px;
+  font-size: 10px;
+  color: var(--muted);
+}
+.rl-dot {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+.rl-dot::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  display: inline-block;
+}
+.rl-dot.owner::before { background: var(--accent-2); }
+.rl-dot.hostile::before { background: #fb7185; }
+.rl-dot.villager::before { background: #a78bfa; }
+.rl-dot.chest::before { background: #f59e0b; border-radius: 2px; }
+.rl-dot.waypoint::before { background: var(--accent); transform: rotate(45deg); border-radius: 1px; }
+
+.compact-ctx-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.compact-ctx-card .bar {
+  width: 100%;
+  height: 9px;
+  flex-shrink: 0;
+}
+.ctx-preset-strip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.ctx-preset-strip .wf-chip.active {
+  background: var(--ok-bg);
+  border-color: var(--accent);
+  color: var(--accent-text);
+}
+
+.bili-cookie-row {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-top: 6px;
+}
+.bili-cookie-row input {
+  padding: 5px 8px;
+  font-size: 11px;
+  width: 100%;
+}
+.bili-cookie-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: nowrap;
+}
+.bili-cookie-actions .pill {
+  margin-left: auto;
+  white-space: nowrap;
+}
+.bili-diag {
+  margin-top: 6px;
+  padding: 6px 9px;
+  border-radius: 9px;
+  font-size: 11px;
+  line-height: 1.45;
+  background: var(--warn-bg);
+  border: 1px solid var(--warn-bd);
+  color: var(--warn-text);
+}
+
 /* Responsive Fallback */
 @media (max-width: 1120px) {
   .topbar { flex-wrap: wrap; }
-  .workspace, .builder-grid, .overview-split, .brain-split { grid-template-columns: 1fr; }
+  .workspace, .builder-grid, .overview-split, .brain-split, .radar-chat-split { grid-template-columns: 1fr; }
+  .preset-bar { grid-template-columns: repeat(2, 1fr); }
   .companion-cards { grid-template-columns: repeat(3, 1fr); }
   .form-grid, .build-opts-grid, .diag-grid { grid-template-columns: 1fr 1fr; }
   .fb-row { grid-template-columns: 1fr 1fr; }

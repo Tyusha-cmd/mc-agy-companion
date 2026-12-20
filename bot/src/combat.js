@@ -155,6 +155,34 @@ function hasEffect(bot, id) {
   }
 }
 
+const ROOF_BLOCKS = ['cobblestone', 'dirt', 'netherrack', 'deepslate', 'oak_planks', 'cobbled_deepslate'];
+const AXE_PRIORITY = ['netherite_axe', 'diamond_axe', 'iron_axe', 'stone_axe', 'golden_axe', 'wooden_axe'];
+
+export function canBuildEndermanRoof(bot, pos) {
+  if (!bot || !pos) return null;
+  const overhead = bot.blockAt?.(pos.offset(0, 2, 0));
+  if (!overhead || (overhead.name !== 'air' && overhead.name !== 'cave_air' && overhead.name !== 'void_air')) {
+    return null;
+  }
+  const blockItem = (bot.inventory?.items?.() || []).find((it) => ROOF_BLOCKS.includes(it.name) && it.count > 0);
+  if (!blockItem) return null;
+  const offsets = [
+    new Vec3(0, 1, 0),
+    new Vec3(1, 0, 0),
+    new Vec3(-1, 0, 0),
+    new Vec3(0, 0, 1),
+    new Vec3(0, 0, -1),
+  ];
+  for (const off of offsets) {
+    const refPos = pos.offset(0, 2, 0).plus(off);
+    const refBlk = bot.blockAt?.(refPos);
+    if (refBlk && refBlk.name !== 'air' && refBlk.name !== 'cave_air' && refBlk.name !== 'water' && refBlk.name !== 'lava') {
+      return { item: blockItem, refBlock: refBlk, faceVec: off.scaled(-1) };
+    }
+  }
+  return null;
+}
+
 export class CombatEngine {
   constructor(getBot, store) {
     this.getBot = getBot;
@@ -165,6 +193,10 @@ export class CombatEngine {
     this._lastStrafeFlipAt = 0;
     this._strafeDir = 1;
     this._bowDrawingUntil = 0;
+    this._bowDrawStartedAt = 0;
+    this._bowTargetId = null;
+    this._pendingCrit = null;
+    this._lastRoofAt = 0;
     this._shieldUntil = 0;
     this._activeTargetId = null;
     this._activeTargetName = '';
@@ -304,10 +336,98 @@ export class CombatEngine {
     }
   }
 
+  _isTargetShielding(target) {
+    if (!target) return false;
+    try {
+      const heldName = String(target.heldItem?.name || '').toLowerCase();
+      const offName = String(target.equipment?.[1]?.name || '').toLowerCase();
+      const metaActive = target.metadata?.[8];
+      if ((heldName === 'shield' || offName === 'shield') && (metaActive === 1 || metaActive === 3 || metaActive === true || target.isUsingItem)) {
+        return true;
+      }
+      if (target.isShielding === true) return true;
+    } catch {}
+    return false;
+  }
+
+  _tryBuildEndermanRoof(bot, pos, now) {
+    if (now - this._lastRoofAt < 8000) return false;
+    const plan = canBuildEndermanRoof(bot, pos);
+    if (!plan) return false;
+    this._lastRoofAt = now;
+    try {
+      Promise.resolve(bot.equip?.(plan.item, 'hand'))
+        .then(() => bot.placeBlock?.(plan.refBlock, plan.faceVec))
+        .then(() => {
+          this.store.emitEvent?.('enderman_roof', '搭好两格安全棚，末影人打不到我啦！');
+        })
+        .catch(() => {});
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  _tickBowDraw(bot, now) {
+    if (!this._bowDrawingUntil) return false;
+    if (now < this._bowDrawingUntil) {
+      const tgt = this._bowTargetId != null ? bot.entities?.[this._bowTargetId] : null;
+      if (tgt && tgt.position) {
+        const aim = solveBallisticAim(bot.entity.position, tgt.position, tgt.velocity || { x: 0, y: 0, z: 0 }, 3.0);
+        if (aim.reachable) {
+          try { bot.look?.(aim.yaw, aim.pitch, true)?.catch?.(() => {}); } catch {}
+        }
+      }
+      return true;
+    }
+    this._bowDrawingUntil = 0;
+    this._bowDrawStartedAt = 0;
+    this._bowTargetId = null;
+    try { bot.deactivateItem?.(); } catch {}
+    return false;
+  }
+
+  _tickPendingCrit(bot, now) {
+    if (!this._pendingCrit) return false;
+    const target = bot.entities?.[this._pendingCrit.targetId];
+    const pos = bot.entity.position;
+    if (!target || !target.position || target.position.distanceTo(pos) > 4.2) {
+      this._pendingCrit = null;
+      try { bot.setControlState('jump', false); } catch {}
+      return false;
+    }
+    const onGround = Boolean(bot.entity.onGround);
+    const vy = Number(bot.entity.velocity?.y ?? 0);
+    const isFallingEdge = !onGround && vy < -0.04;
+    const timedOut = now - this._pendingCrit.startedAt > 520;
+    if (!isFallingEdge && !timedOut) {
+      try { bot.lookAt?.(target.position.offset(0, 1.0, 0), true)?.catch?.(() => {}); } catch {}
+      return true;
+    }
+    this._pendingCrit = null;
+    try { bot.setControlState('jump', false); } catch {}
+    try { bot.lookAt?.(target.position.offset(0, 1.0, 0), true)?.catch?.(() => {}); } catch {}
+    try { bot.setControlState('sprint', true); } catch {}
+    try { bot.attack(target); } catch {}
+    this._lastAttackAt = now;
+    setTimeout(() => { try { bot.setControlState('sprint', false); } catch {} }, 75);
+    if (isFallingEdge) {
+      this.store.recordCombat?.('crits', '下落帧跳劈暴击');
+    }
+    this._lastKillCheckIds.set(target.id, target.name || 'mob');
+    if (this._lastKillCheckIds.size > 8) {
+      const oldest = this._lastKillCheckIds.keys().next().value;
+      this._lastKillCheckIds.delete(oldest);
+    }
+    return true;
+  }
+
   _releaseControlsIfIdle(bot) {
     const now = Date.now();
-    if (this._bowDrawingUntil && now > this._bowDrawingUntil) {
+    if (this._bowDrawingUntil && now >= this._bowDrawingUntil) {
       this._bowDrawingUntil = 0;
+      this._bowDrawStartedAt = 0;
+      this._bowTargetId = null;
       try { bot.deactivateItem?.(); } catch {}
     }
     if (this._shieldUntil && now > this._shieldUntil) {
@@ -320,7 +440,7 @@ export class CombatEngine {
     const bow = this._findItem(bot, ['bow', 'crossbow']);
     if (!bow || this._countArrows(bot) <= 0) return false;
     const now = Date.now();
-    if (now - this._lastBowAt < 1150) return true;
+    if (now - this._lastBowAt < 1250) return true;
     this._lastBowAt = now;
     const aim = solveBallisticAim(bot.entity.position, target.position, target.velocity || { x: 0, y: 0, z: 0 }, 3.0);
     if (!aim.reachable) return false;
@@ -328,8 +448,10 @@ export class CombatEngine {
     bot.look?.(aim.yaw, aim.pitch, true)?.catch?.(() => {});
     try {
       bot.activateItem?.(false);
-      this._bowDrawingUntil = now + 700;
-      this.store.recordCombat?.('bowShots', '弹道弓箭射击');
+      this._bowTargetId = target.id ?? null;
+      this._bowDrawStartedAt = now;
+      this._bowDrawingUntil = now + 1050;
+      this.store.recordCombat?.('bowShots', '满蓄力弹道弓箭');
     } catch {}
     return true;
   }
@@ -344,13 +466,24 @@ export class CombatEngine {
       : target.position.offset(0, 1.0, 0);
     bot.lookAt?.(aimPos, true)?.catch?.(() => {});
 
-    // Jump-Crit: strike on falling edge for 1.5x damage when safe
+    // Axe shield-break: switch to axe when enemy raises a shield
+    if (this._isTargetShielding(target)) {
+      const axe = this._findItem(bot, AXE_PRIORITY);
+      if (axe) {
+        bot.equip?.(axe, 'hand')?.catch?.(() => {});
+        this.store.recordCombat?.('shieldBreaks', '斧头破盾');
+        this.store.emitEvent?.('shield_break', '对方举盾了，切斧头破盾！');
+      }
+    }
+
+    // True 2-phase Jump-Crit: initiate jump on ground, swing on falling-edge tick (vy < -0.04)
     const onGround = Boolean(bot.entity.onGround);
     const vy = Number(bot.entity.velocity?.y ?? 0);
     const canCrit = !onGround && vy < -0.04;
     if (onGround && tactic.tactic !== 'creeper_kite' && tactic.tactic !== 'heavy_kite') {
       try { bot.setControlState('jump', true); } catch {}
-      setTimeout(() => { try { bot.setControlState('jump', false); } catch {} }, 120);
+      this._pendingCrit = { targetId: target.id, startedAt: now };
+      return false;
     }
 
     // W-Tap sprint reset for max knockback
@@ -360,7 +493,7 @@ export class CombatEngine {
     setTimeout(() => { try { bot.setControlState('sprint', false); } catch {} }, 75);
 
     if (canCrit) {
-      this.store.recordCombat?.('crits', '跳劈暴击');
+      this.store.recordCombat?.('crits', '下落帧跳劈暴击');
     }
     this._lastKillCheckIds.set(target.id, target.name || tactic.name);
     if (this._lastKillCheckIds.size > 8) {
@@ -413,6 +546,10 @@ export class CombatEngine {
     const pos = bot.entity.position;
     const now = Date.now();
     const anchor = anchorPos || pos;
+
+    // Maintain full-charge bow tracking & pending falling-edge jump-crit first!
+    if (this._tickBowDraw(bot, now)) return true;
+    if (this._tickPendingCrit(bot, now)) return true;
 
     // Always prioritize totem & deflecting incoming fireballs / shulker bullets!
     this._ensureOffhandTotemIfLow(bot);
@@ -468,6 +605,11 @@ export class CombatEngine {
     // Special case: Creaking is immune to direct hits -> break Creaking Heart block!
     if (tactic.tactic === 'destroy_creaking_heart') {
       if (this._handleCreakingHeart(bot, pos)) return true;
+    }
+
+    // Special case: Enderman -> build 2-block safety roof overhead when blocks available
+    if (tactic.tactic === 'enderman_safe') {
+      this._tryBuildEndermanRoof(bot, pos, now);
     }
 
     // Anti-surround crowd control: >=3 hostiles within 5.5m -> kite backward first!
