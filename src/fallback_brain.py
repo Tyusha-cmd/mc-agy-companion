@@ -77,6 +77,37 @@ def parse_full_envelope(raw_text: str) -> tuple[str, dict[str, Any], dict[str, A
     return reply, ctrl, bot_action, emote
 
 
+def extract_memory_add(raw_text: str) -> list[dict[str, Any]]:
+    """Extract optional memory_add array from raw JSON envelope without changing parse_full_envelope tuple."""
+    txt = (raw_text or "").strip()
+    if not txt or "memory_add" not in txt:
+        return []
+    candidates = [txt]
+    if "```" in txt:
+        for p in txt.split("```"):
+            s = p.strip()
+            if s.startswith("json"):
+                s = s[4:].strip()
+            if s.startswith("{") and s.endswith("}"):
+                candidates.insert(0, s)
+    first_b = txt.find("{")
+    last_b = txt.rfind("}")
+    if 0 <= first_b < last_b:
+        candidates.append(txt[first_b : last_b + 1])
+    for c in candidates:
+        try:
+            obj = json.loads(c)
+        except Exception:
+            continue
+        if isinstance(obj, dict) and isinstance(obj.get("memory_add"), list):
+            out: list[dict[str, Any]] = []
+            for it in obj["memory_add"][:6]:
+                if isinstance(it, dict) and str(it.get("text") or "").strip():
+                    out.append({"text": str(it["text"]).strip(), "tag": str(it.get("tag") or "记忆").strip()})
+            return out
+    return []
+
+
 class FallbackBrain:
     @staticmethod
     def _post_chat(

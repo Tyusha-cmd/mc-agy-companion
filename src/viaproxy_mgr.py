@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -118,6 +119,10 @@ class ViaProxyManager:
 
             vp_cwd = VIAPROXY_JAR.parent
             vp_cwd.mkdir(parents=True, exist_ok=True)
+            ver_clean = str(backend_version or "26.2").strip().strip("'\"")
+            # ViaProxy 3.5.1's optconfig parses bare values like `26.2` as YAML Double -> ClassCastException!
+            # Wrapping dotted numeric versions in single quotes forces String deserialization.
+            ver_arg = f"'{ver_clean}'" if re.fullmatch(r"\d+\.\d+", ver_clean) else ver_clean
             cmd = [
                 java_exe,
                 "-Xmx512m",
@@ -129,7 +134,7 @@ class ViaProxyManager:
                 "--backend-address",
                 f"{backend_host}:{backend_port}",
                 "--backend-version",
-                backend_version,
+                ver_arg,
                 "--auth-method",
                 "NONE",
                 "--frontend-online-mode",

@@ -104,9 +104,12 @@ export function detectDeepDarkThreat(bot, pos) {
     };
   }
 
-  // 3. Darkness status effect (ID 33)
+  // 3. Darkness status effect (ID 32 in MC 26.1/26.2 registry; resolve dynamically to avoid +1 offset bugs)
   try {
-    if (bot.entity?.effects?.[33]) {
+    const effects = bot.entity?.effects || {};
+    const darkEntry = bot.registry?.effectsArray?.find?.((e) => String(e.name || '').toLowerCase() === 'darkness');
+    const darkId = darkEntry?.id ?? 32;
+    if (effects[darkId]) {
       return { level: 'darkness', pos: pos.clone(), dist: 0, reason: '中了黑暗效果' };
     }
   } catch {}
@@ -180,23 +183,25 @@ export function hardenMovements(bot, Movements) {
 }
 
 export function shouldTriggerWaterMlg(bot, isNether = false) {
-  if (isNether || !bot || !bot.entity) return { should: false };
-  if (bot.entity.onGround) return { should: false };
+  if (isNether || !bot || !bot.entity) return { should: false, prep: false };
+  if (bot.entity.onGround) return { should: false, prep: false };
   const vy = Number(bot.entity.velocity?.y ?? 0);
-  if (vy > -0.52) return { should: false };
+  if (vy > -0.45) return { should: false, prep: false };
   const waterBucket = (bot.inventory?.items?.() || []).find((it) => it.name === 'water_bucket' && it.count > 0);
-  if (!waterBucket) return { should: false };
+  if (!waterBucket) return { should: false, prep: false };
   const pos = bot.entity.position;
-  for (let dy = 1; dy <= 5; dy++) {
+  for (let dy = 1; dy <= 8; dy++) {
     const blk = bot.blockAt?.(pos.offset(0, -dy, 0));
     if (!blk) continue;
     const nm = String(blk.name || '').toLowerCase();
-    if (nm.includes('water')) return { should: false };
+    if (nm.includes('water')) return { should: false, prep: false };
     if (blk.boundingBox === 'block' || (nm !== 'air' && nm !== 'cave_air' && nm !== 'void_air' && !nm.includes('lava'))) {
-      return { should: true, groundBlock: blk, waterBucket, dist: dy };
+      // Player eye height is ~1.62; water bucket raycast reach is ~4.5 blocks from eyes (~3.2 above feet)
+      const inPlaceReach = dy <= 3.6;
+      return { should: inPlaceReach, prep: !inPlaceReach, groundBlock: blk, waterBucket, dist: dy };
     }
   }
-  return { should: false };
+  return { should: false, prep: false };
 }
 
 export class SurvivalReflex {
@@ -229,20 +234,41 @@ export class SurvivalReflex {
     const dim = String(bot.game?.dimension || 'minecraft:overworld').toLowerCase();
     const isNether = dim.includes('nether');
     const check = shouldTriggerWaterMlg(bot, isNether);
+    if (check.prep) {
+      // Pre-equip water bucket and aim straight down while still high so placement fires in 1 packet on entry to reach
+      const yaw = Number(bot.entity.yaw || 0);
+      if (bot.heldItem?.name !== 'water_bucket') {
+        Promise.resolve(bot.equip?.(check.waterBucket, 'hand')).catch(() => {});
+      }
+      Promise.resolve(bot.look?.(yaw, -Math.PI / 2, true)).catch(() => {});
+      return false;
+    }
     if (!check.should) return false;
     this._lastMlgAt = now;
     const yaw = Number(bot.entity.yaw || 0);
-    Promise.resolve(bot.equip?.(check.waterBucket, 'hand'))
+    const needEquip = bot.heldItem?.name !== 'water_bucket';
+    const prep = needEquip ? Promise.resolve(bot.equip?.(check.waterBucket, 'hand')) : Promise.resolve();
+    prep
       .then(() => bot.look?.(yaw, -Math.PI / 2, true))
       .then(() => bot.activateItem?.())
       .then(() => {
+        // Also retry once via explicit block click if falling fast, then scoop water back after landing
+        setTimeout(() => {
+          try {
+            if (bot.entity && !bot.entity.onGround && bot.heldItem?.name === 'water_bucket') {
+              bot.activateItem?.();
+            }
+          } catch {}
+        }, 60);
         setTimeout(() => {
           try {
             Promise.resolve(bot.look?.(bot.entity?.yaw ?? yaw, -Math.PI / 2, true))
-              .then(() => bot.activateItem?.())
+              .then(() => {
+                if (bot.heldItem?.name === 'bucket') bot.activateItem?.();
+              })
               .catch(() => {});
           } catch {}
-        }, 420);
+        }, 520);
       })
       .catch(() => {});
     this.store.recordReflex?.('mlgSaves', '水桶MLG防摔');

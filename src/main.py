@@ -54,7 +54,7 @@ from config import (
     save_config,
 )
 from craft_planner import item_zh, plan_craft, strip_ns as craft_strip_ns
-from fallback_brain import FallbackBrain, parse_full_envelope
+from fallback_brain import FallbackBrain, extract_memory_add, parse_full_envelope
 from hotkeys import HotkeyManager
 from hud import CompanionHUD
 from log_watcher import LogWatcher
@@ -821,6 +821,8 @@ class CompanionApp:
                             bot_action = ba2
                         if em2:
                             emote = em2
+                        if not memory_add:
+                            memory_add = extract_memory_add(str(meta["raw_response"]))
                     self._last_usage = {
                         "engine": engine_label,
                         "duration_sec": meta.get("duration_sec"),

@@ -20,6 +20,7 @@ import bilibili_blueprint as bili
 from agy_brain import AgyBrain
 from bot_bridge import match_fast_bot_command
 from config import CompanionConfig, SCENE_PRESETS, config_to_public_dict, load_config, save_config
+from fallback_brain import extract_memory_add
 
 
 class FakeStdin:
@@ -144,6 +145,12 @@ class TestV5PresetsAndConfig(unittest.TestCase):
         self.assertEqual(match_fast_bot_command("矿洞探险")[0], {"action": "apply_preset", "preset": "cave_miner"})
         self.assertEqual(match_fast_bot_command("查村民交易")[0], {"action": "scan_villagers"})
         self.assertEqual(match_fast_bot_command("找经验修补")[0], {"action": "scan_villagers", "query": "mending"})
+
+    def test_extract_memory_add(self) -> None:
+        raw = '```json\n{"reply":"记好啦","control":{},"bot_action":{},"emote":"","memory_add":[{"text":"家在樱花谷东侧","tag":"基地"}]}\n```'
+        notes = extract_memory_add(raw)
+        self.assertEqual(notes, [{"text": "家在樱花谷东侧", "tag": "基地"}])
+        self.assertEqual(extract_memory_add('{"reply":"普通聊天"}'), [])
 
 
 class TestV5BilibiliWbi(unittest.TestCase):

@@ -147,9 +147,23 @@ function weaponCooldownMs(item) {
   return WEAPON_COOLDOWN_MS.default;
 }
 
-function hasEffect(bot, id) {
+const DEFAULT_EFFECT_IDS = {
+  miningfatigue: 3,
+  fireresistance: 11,
+  weakness: 17,
+  poison: 18,
+  wither: 19,
+  darkness: 32,
+};
+
+function hasEffect(bot, nameOrId) {
   try {
-    return Boolean(bot.entity?.effects?.[id]);
+    const effects = bot.entity?.effects || {};
+    if (typeof nameOrId === 'number') return Boolean(effects[nameOrId]);
+    const key = String(nameOrId || '').toLowerCase().replace(/[^a-z]/g, '');
+    const entry = bot.registry?.effectsArray?.find?.((e) => String(e.name || '').toLowerCase().replace(/[^a-z]/g, '') === key);
+    const id = entry?.id ?? DEFAULT_EFFECT_IDS[key];
+    return id !== undefined ? Boolean(effects[id]) : false;
   } catch {
     return false;
   }
@@ -240,8 +254,8 @@ export class CombatEngine {
     const now = Date.now();
     if (now - this._lastConsumableAt < 2800) return false;
 
-    // 1. Milk on Poison (19), Wither (20), Mining Fatigue (4), Weakness (18)
-    const badEffect = hasEffect(bot, 19) || hasEffect(bot, 20) || hasEffect(bot, 4) || hasEffect(bot, 18);
+    // 1. Milk on Poison, Wither, Mining Fatigue, Weakness (resolved dynamically via registry)
+    const badEffect = hasEffect(bot, 'poison') || hasEffect(bot, 'wither') || hasEffect(bot, 'miningfatigue') || hasEffect(bot, 'weakness');
     if (badEffect) {
       const milk = this._findItem(bot, ['milk_bucket']);
       if (milk) {
@@ -252,7 +266,7 @@ export class CombatEngine {
     }
 
     // 2. Fire resistance potion vs Blaze or burning
-    if ((tacticName === 'blaze_fire_shield' || bot.entity?.isOnFire) && !hasEffect(bot, 12)) {
+    if ((tacticName === 'blaze_fire_shield' || bot.entity?.isOnFire) && !hasEffect(bot, 'fireresistance')) {
       const pot = (bot.inventory?.items?.() || []).find((it) =>
         it.name === 'potion' && JSON.stringify(it.nbt || '').toLowerCase().includes('fire_resistance')
       );

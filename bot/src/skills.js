@@ -106,22 +106,38 @@ function normalizeTradeQuery(raw) {
   return TRADE_ALIASES[s] || s;
 }
 
-function tradeTextOf(trade) {
+function tradeTextOf(trade, registry = null) {
   const parts = [];
   const out = trade?.outputItem;
   if (out?.name) parts.push(String(out.name).toLowerCase());
   if (out?.displayName) parts.push(String(out.displayName).toLowerCase());
   if (out?.nbt) parts.push(JSON.stringify(out.nbt).toLowerCase());
-  if (out?.components) parts.push(JSON.stringify(out.components).toLowerCase());
+  if (out?.components) {
+    parts.push(JSON.stringify(out.components).toLowerCase());
+    // MC 26.1/26.2 stores enchantments as numeric IDs inside stored_enchantments/enchantments components
+    const comps = Array.isArray(out.components) ? out.components : Object.values(out.components);
+    for (const c of comps) {
+      if (!c || typeof c !== 'object') continue;
+      const list = c.data?.enchantments || c.enchantments;
+      if (Array.isArray(list)) {
+        for (const ench of list) {
+          const eid = ench?.id;
+          const eObj = eid !== undefined ? registry?.enchantments?.[eid] : null;
+          if (eObj?.name) parts.push(String(eObj.name).toLowerCase());
+          if (eObj?.displayName) parts.push(String(eObj.displayName).toLowerCase());
+        }
+      }
+    }
+  }
   return parts.join(' ');
 }
 
-export function parseTradeMatches(trades, query = '') {
+export function parseTradeMatches(trades, query = '', registry = null) {
   const q = normalizeTradeQuery(query);
   const results = [];
   (Array.isArray(trades) ? trades : []).forEach((tr, idx) => {
     if (!tr || !tr.outputItem) return;
-    const text = tradeTextOf(tr);
+    const text = tradeTextOf(tr, registry);
     if (q && !text.includes(q)) return;
     const in1 = tr.inputItem1 ? `${tr.inputItem1.name}×${tr.inputItem1.count}` : '';
     const in2 = tr.inputItem2 ? `${tr.inputItem2.name}×${tr.inputItem2.count}` : '';
@@ -1024,7 +1040,7 @@ export class CompanionSkills {
         }
         win = await bot.openVillager?.(v);
         if (!win) continue;
-        const matches = parseTradeMatches(win.trades || [], qLabel);
+        const matches = parseTradeMatches(win.trades || [], qLabel, bot.registry);
         if (matches.length) {
           found.push({
             id: v.id,
@@ -1066,7 +1082,7 @@ export class CompanionSkills {
         }
         win = await bot.openVillager?.(v);
         if (!win) continue;
-        const matches = parseTradeMatches(win.trades || [], query).filter((t) => !t.disabled);
+        const matches = parseTradeMatches(win.trades || [], query, bot.registry).filter((t) => !t.disabled);
         if (!matches.length) continue;
         const chosen = matches[0];
         await bot.trade?.(win, chosen.index, Math.max(1, Math.min(16, maxTrades)));

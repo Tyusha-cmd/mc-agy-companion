@@ -116,7 +116,7 @@ function makeMockStore() {
   assert.equal(detectDeepDarkThreat(sensorBot, new Vec3(0, -40, 0))?.level, 'shrieker');
 
   const darknessBot = makeMockBot({
-    entity: { position: new Vec3(0, -40, 0), effects: { 33: { id: 33 } } },
+    entity: { position: new Vec3(0, -40, 0), effects: { 32: { id: 32 } } },
   });
   assert.equal(detectDeepDarkThreat(darknessBot, new Vec3(0, -40, 0))?.level, 'darkness');
 

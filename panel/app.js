@@ -515,9 +515,10 @@ function hydrateForms(cfg) {
 
   if (cfg.build_mode) document.getElementById('bld-mode').value = cfg.build_mode;
   if (cfg.build_consume_materials !== undefined) document.getElementById('bld-consume').checked = Boolean(cfg.build_consume_materials);
-  if (cfg.build_delay_ms) {
-    document.getElementById('bld-speed').value = String(cfg.build_delay_ms);
-    document.getElementById('bld-speed-val').textContent = String(cfg.build_delay_ms);
+  const bDelay = cfg.build_step_delay_ms ?? cfg.build_delay_ms;
+  if (bDelay) {
+    document.getElementById('bld-speed').value = String(bDelay);
+    document.getElementById('bld-speed-val').textContent = String(bDelay);
   }
   renderFallbackList(cfg);
 }

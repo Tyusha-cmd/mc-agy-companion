@@ -132,6 +132,14 @@ import { CompanionSkills, parseTradeMatches, resolveBoatPortalFollow } from '../
   assert.equal(matched.length, 1);
   assert.equal(matched[0].outputName, 'enchanted_book');
 
+  // MC 26.2 numeric enchantment ID component decoding (id 23 -> mending)
+  const compTrades = [
+    { inputItem1: { name: 'emerald', count: 12 }, outputItem: { name: 'enchanted_book', count: 1, components: [{ type: 'stored_enchantments', data: { enchantments: [{ id: 23, level: 1 }] } }] }, tradeDisabled: false },
+  ];
+  const fakeReg = { enchantments: { 23: { id: 23, name: 'mending', displayName: 'Mending' } } };
+  const compMatched = parseTradeMatches(compTrades, '经验修补', fakeReg);
+  assert.equal(compMatched.length, 1, 'must decode numeric enchantment ID 23 -> mending on MC 26.2');
+
   let closed = false;
   let traded = false;
   const mockBot = {
