@@ -12,6 +12,7 @@ import { BodyController } from './body.js';
 import { CompanionSkills } from './skills.js';
 import { BlueprintBuilder } from './builder.js';
 import { SurvivalReflex, hardenMovements } from './reflex.js';
+import { CombatEngine } from './combat.js';
 import { equipBestArmor } from './equip.js';
 
 const { pathfinder, Movements } = pkgPathfinder;
@@ -57,7 +58,8 @@ const store = new BotStateStore({
 let bot = null;
 const body = new BodyController(() => bot, store);
 const builder = new BlueprintBuilder(() => bot, store);
-const skills = new CompanionSkills(() => bot, store, body, () => builder);
+const combat = new CombatEngine(() => bot, store);
+const skills = new CompanionSkills(() => bot, store, body, () => builder, () => combat);
 const reflex = new SurvivalReflex(() => bot, store, () => builder, () => skills);
 
 const timers = [];
@@ -207,10 +209,22 @@ function connectBot() {
   });
 }
 
-// 250ms zero-LLM survival reflex loop
+// 250ms zero-LLM survival reflex + all-mob tactical combat loop (reflex always preempts combat!)
 timers.push(setInterval(() => {
   if (store.connected) {
-    try { reflex.tick(); } catch {}
+    let preempted = false;
+    try { preempted = Boolean(reflex.tick()); } catch {}
+    if (!preempted && builder.getStatus().status !== 'building') {
+      const cMode = store.config.companionMode || 'follow';
+      const busy = ['mining', 'chopping', 'fishing', 'farming', 'tunneling', 'crafting'].includes(skills.mode);
+      if (cMode !== 'builder' && !busy && !store.inDeepDark && (bot?.health ?? 20) > 8) {
+        try {
+          const ownerInfo = store.findOwnerEntity(bot);
+          const anchor = ownerInfo ? ownerInfo.entity.position : bot?.entity?.position;
+          combat.tick({ scanRange: cMode === 'guard' ? 16 : 11, anchorPos: anchor });
+        } catch {}
+      }
+    }
   }
 }, 250));
 

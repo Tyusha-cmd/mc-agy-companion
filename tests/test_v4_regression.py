@@ -18,8 +18,9 @@ if str(SRC_DIR) not in sys.path:
 import numpy as np
 
 from audio_tts import ANIMALESE_MAX_SEC, SAMPLE_RATE, synthesize_animalese_pcm
+from bilibili_blueprint import download_direct_schematic, extract_bvid, extract_schematic_links
 from blueprint_presets import get_preset, list_presets
-from bot_bridge import match_fast_bot_command
+from bot_bridge import BotBridge, match_fast_bot_command
 from config import CompanionConfig, load_config, save_config
 from craft_planner import plan_craft
 from fallback_brain import _is_local_endpoint, _is_valid_http_url, parse_full_envelope
@@ -413,6 +414,11 @@ class TestAnimaleseAndMaterialDiffAndFastRouter(unittest.TestCase):
         cmd_rp = match_fast_bot_command("自动砍树捡树苗种树")
         self.assertIsNotNone(cmd_rp)
         self.assertEqual(cmd_rp[0]["action"], "lumber")
+        # v4.2 combat fast commands
+        self.assertEqual(match_fast_bot_command("清怪")[0]["action"], "clear_mobs")
+        self.assertEqual(match_fast_bot_command("切弓")[0]["target"], "ranged")
+        self.assertEqual(match_fast_bot_command("战神模式")[0]["target"], "auto")
+        self.assertEqual(match_fast_bot_command("撤退")[0]["action"], "retreat")
 
         pr = PlanRunner()
         for macro_id in ("iron_tools", "forest_lumber", "lumber_forest", "sort_chests", "rest_home", "gear_up_iron", "tidy_base", "night_prep"):
@@ -425,6 +431,78 @@ class TestAnimaleseAndMaterialDiffAndFastRouter(unittest.TestCase):
         self.assertFalse(_is_valid_http_url("file:///etc/passwd"))
         r, _c, ba, em = parse_full_envelope('好的 {"reply":"走","control":{},"bot_action":{"action":"follow"},"emote":"wave"}')
         self.assertEqual((r, ba.get("action"), em), ("走", "follow", "wave"))
+
+
+class TestV42CombatBilibiliQuota(unittest.TestCase):
+    def test_bilibili_bvid_links_and_ssrf_guard(self) -> None:
+        self.assertEqual(extract_bvid("https://www.bilibili.com/video/BV1uv411q7Mv/?p=1"), "BV1uv411q7Mv")
+        self.assertEqual(extract_bvid("BV1uv411q7Mv"), "BV1uv411q7Mv")
+        self.assertIsNone(extract_bvid("https://example.com/not-bili"))
+
+        sample = (
+            "投影直链 https://example.org/pack/house.litematic "
+            "网盘备份 https://pan.baidu.com/s/1AbCdEfG 提取码: k9x2 "
+            "夸克 https://pan.quark.cn/s/98765432 密码：ab12"
+        )
+        parsed = extract_schematic_links(sample)
+        self.assertEqual(parsed["direct_files"], ["https://example.org/pack/house.litematic"])
+        self.assertEqual(len(parsed["cloud_links"]), 2)
+        self.assertEqual(parsed["cloud_links"][0]["code"], "k9x2")
+        self.assertEqual(parsed["cloud_links"][1]["code"], "ab12")
+
+        with tempfile.TemporaryDirectory() as td:
+            with self.assertRaises(ValueError):
+                download_direct_schematic("http://example.org/a.litematic", dest_dir=Path(td))
+            with self.assertRaises(ValueError):
+                download_direct_schematic("https://127.0.0.1/a.litematic", dest_dir=Path(td))
+            with self.assertRaises(ValueError):
+                download_direct_schematic("https://localhost:8080/a.schem", dest_dir=Path(td))
+
+    def test_delta_state_prompting_saves_chars(self) -> None:
+        bridge = BotBridge()
+        base_state = {
+            "connected": True,
+            "username": "Xiaoyi",
+            "mode": "follow",
+            "hp": 20,
+            "food": 20,
+            "pos": {"x": 100, "y": 64, "z": -40},
+            "dimension": "minecraft:overworld",
+            "ownerName": "Player",
+            "ownerDist": 2.5,
+            "isNight": False,
+            "isRaining": False,
+            "guardEnabled": True,
+            "inDeepDark": False,
+            "mood": {"mood": "cheerful", "energy": 88},
+            "nearbyMobs": [{"name": "zombie", "dist": 6}],
+            "inventory": [{"name": "diamond_pickaxe", "count": 1}, {"name": "torch", "count": 32}],
+            "activeTask": {"detail": "挖铁矿"},
+            "reflex_stats": {"lastReflex": ""},
+            "combat_stats": {"targetName": ""},
+        }
+        bridge.get_state = lambda max_age_sec=0.8: dict(base_state)  # type: ignore[method-assign]
+        p1 = bridge.format_state_for_prompt(use_delta=True)
+        self.assertTrue(p1.startswith("[BOT_STATE]"))
+
+        p2 = bridge.format_state_for_prompt(use_delta=True)
+        self.assertTrue(p2.startswith("[BOT_DELTA]"))
+        self.assertLess(len(p2), len(p1) * 0.35)
+        self.assertGreater(bridge.delta_chars_saved, 0)
+
+        changed = dict(base_state, hp=14)
+        bridge.get_state = lambda max_age_sec=0.8: changed  # type: ignore[method-assign]
+        p3 = bridge.format_state_for_prompt(use_delta=True)
+        self.assertIn("HP=14/20", p3)
+
+    def test_quota_saver_config_validation(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "cfg.json"
+            c = CompanionConfig(quota_saver_mode="eco")
+            save_config(c, path=p)
+            self.assertEqual(load_config(path=p).quota_saver_mode, "eco")
+            p.write_text(json.dumps({"quota_saver_mode": "invalid_mode"}), encoding="utf-8")
+            self.assertEqual(load_config(path=p).quota_saver_mode, "balanced")
 
 
 if __name__ == "__main__":

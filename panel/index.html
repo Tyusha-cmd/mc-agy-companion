@@ -658,6 +658,21 @@
                 </div>
               </div>
 
+              <div class="glass card">
+                <div class="card-head tight">
+                  <div class="title-with-ic">
+                    <svg class="ic accent-2"><use href="#i-link"/></svg>
+                    <div class="card-title nowrap">B 站教程解析</div>
+                  </div>
+                  <span class="badge-soft">投影优先 · 双通道</span>
+                </div>
+                <div class="nl-arch-box">
+                  <input type="text" id="bili-url-input" placeholder="粘贴 B 站链接或 BV 号" onkeydown="if(event.key==='Enter')parseBilibiliBlueprint()" />
+                  <button class="btn primary sm" id="btn-bili-parse" onclick="parseBilibiliBlueprint()">解析</button>
+                </div>
+                <div id="bili-result" class="mini-status hidden" style="margin-top:6px;"></div>
+              </div>
+
               <div class="glass card catalog-card">
                 <div class="card-head tight">
                   <div class="card-title">本地投影与 AI 蓝图</div>
@@ -884,6 +899,43 @@
                   </div>
                 </button>
               </div>
+            </div>
+          </div>
+
+          <!-- AGY Quota Saver Policy -->
+          <div class="glass card">
+            <div class="card-head tight">
+              <div class="title-with-ic">
+                <svg class="ic accent"><use href="#i-shield"/></svg>
+                <div>
+                  <div class="card-title">AGY 额度省流策略（零损智商）</div>
+                  <div class="card-sub">本地 20TPS 战斗/砍树/避险零消耗，增量状态 + 静止退避 + 低清看屏省 60%~85% 额度</div>
+                </div>
+              </div>
+              <span class="pill ok" id="quota-stats-pill">省流统计待命中</span>
+            </div>
+            <div class="mode-cards">
+              <button class="mode-card row-mode active" data-qsaver="balanced" onclick="setQuotaSaverMode('balanced')">
+                <div class="mc-ic"><svg class="ic"><use href="#i-bolt"/></svg></div>
+                <div>
+                  <strong>均衡省流（推荐）</strong>
+                  <span>960px 看屏 + 状态增量 diff + 静止自动降频，主对话保持满血</span>
+                </div>
+              </button>
+              <button class="mode-card row-mode" data-qsaver="eco" onclick="setQuotaSaverMode('eco')">
+                <div class="mc-ic"><svg class="ic"><use href="#i-leaf"/></svg></div>
+                <div>
+                  <strong>极限省流</strong>
+                  <span>主动巡检分流 Hydrogen-Low 隔离调用，不打断 Helium 主对话缓存</span>
+                </div>
+              </button>
+              <button class="mode-card row-mode" data-qsaver="max" onclick="setQuotaSaverMode('max')">
+                <div class="mc-ic"><svg class="ic"><use href="#i-sparkles"/></svg></div>
+                <div>
+                  <strong>全开体验</strong>
+                  <span>1280px 高清看屏 + 全量状态 + 固定频率主动搭话</span>
+                </div>
+              </button>
             </div>
           </div>
 

@@ -39,6 +39,7 @@ from config import (
     MODEL_ALIASES,
     MODEL_LABELS,
     PERSONA_LABELS,
+    QUOTA_SAVER_MODES,
     SKIN_VARIANTS,
     SUPPORTED_EFFORTS,
     VISION_MODE_ALIASES,
@@ -57,6 +58,7 @@ from hotkeys import HotkeyManager
 from hud import CompanionHUD
 from log_watcher import LogWatcher
 from memory_store import MemoryStore
+from bilibili_blueprint import resolve_bilibili_blueprint
 from nl_architect import generate_and_save_blueprint
 from panel_server import PanelServer, launch_panel_window
 from plan_runner import PlanRunner
@@ -266,6 +268,13 @@ class CompanionApp:
         self._last_interaction = time.monotonic()
         self._last_proactive = time.monotonic()
         self._last_local_chatter = 0.0
+        self._idle_vision_streak = 0
+        self._quota_stats: dict[str, int] = {
+            "local_0ms_handled": 0,
+            "vision_skipped_idle": 0,
+            "delta_chars_saved": 0,
+            "eco_routed": 0,
+        }
         self._last_usage: dict[str, Any] = {}
         self._chat_history: deque[dict[str, Any]] = deque(maxlen=80)
         self._save_summary_cache: dict[str, Any] = {}
@@ -336,6 +345,7 @@ class CompanionApp:
                 "schematic_material_diff": self._panel_schematic_material_diff,
                 "schematic_upload": self._panel_schematic_upload,
                 "schematic_generate": self._panel_schematic_generate,
+                "schematic_bilibili": self._panel_schematic_bilibili,
                 "build_start": self._panel_build_start,
                 "build_pause": lambda _b: self.bot_bridge.pause_build(),
                 "build_resume": lambda _b: self.bot_bridge.resume_build(),
@@ -558,6 +568,8 @@ class CompanionApp:
 
     def _reset_session(self) -> None:
         self.brain.reset_conversation()
+        self.bot_bridge.reset_prompt_state()
+        self._idle_vision_streak = 0
         self._chat_history.clear()
         self._notify("🔄 已重置对话记忆（新会话；长期便签与传送点保留）", chime="change", color="#F59E0B")
 
@@ -742,26 +754,44 @@ class CompanionApp:
                 img_path: Path | None = None
                 diff = 1.0
                 if want_screen:
+                    qs = self.cfg.quota_saver_mode
+                    cap_dim = 960 if qs in ("balanced", "eco") else 1280
+                    cap_q = 72 if qs in ("balanced", "eco") else 82
                     img_path, diff, is_mc = self.capturer.capture(
                         only_mc_foreground=self.cfg.only_capture_when_mc_foreground,
                         force=req.force_capture,
+                        max_dim_override=cap_dim,
+                        jpeg_quality=cap_q,
                     )
                     if req.source == "proactive" and (img_path is None or (not is_mc and self.cfg.only_capture_when_mc_foreground)):
                         continue
                     if req.source == "proactive" and diff < self.cfg.proactive_diff_threshold:
+                        self._idle_vision_streak = min(4, self._idle_vision_streak + 1)
+                        self._quota_stats["vision_skipped_idle"] += 1
                         continue
+                    self._idle_vision_streak = 0
                 elif req.source == "proactive" and not self.bot_bridge.is_connected():
                     continue
 
-                bot_ctx = self.bot_bridge.format_state_for_prompt()
+                use_delta = self.cfg.quota_saver_mode != "max"
+                bot_ctx = self.bot_bridge.format_state_for_prompt(use_delta=use_delta)
+                self._quota_stats["delta_chars_saved"] = self.bot_bridge.delta_chars_saved
                 prompt = self._build_prompt(req, img_path, self.log_watcher.recent_lines(), bot_ctx)
                 self.logger.info(f"TURN START [{req.source}] img={'yes' if img_path else 'no'} bot={'yes' if bot_ctx else 'no'} diff={diff:.3f}")
 
-                reply, ctrl, meta = self.brain.ask(prompt)
+                if self.cfg.quota_saver_mode == "eco" and req.source == "proactive":
+                    self._quota_stats["eco_routed"] += 1
+                    raw_eco = self.brain.ask_isolated(prompt, timeout_sec=35.0, model_override="gemini-4-hydrogen", effort_override="low")
+                    reply, ctrl, meta = "", {}, {"status": "SUCCESS", "raw_response": raw_eco, "duration_sec": 0.0, "usage": {}}
+                    r0, c0, _ba0, _em0 = parse_full_envelope(raw_eco)
+                    reply, ctrl = r0, c0
+                    engine_label = "AGY Eco(H-Low)"
+                else:
+                    reply, ctrl, meta = self.brain.ask(prompt)
+                    engine_label = f"AGY {self._model_short()}"
                 bot_action: dict[str, Any] = {}
                 emote = ""
                 memory_add: list[Any] = []
-                engine_label = f"AGY {self._model_short()}"
 
                 if meta.get("status") == "SUCCESS":
                     so = meta.get("structured_output")
@@ -909,10 +939,22 @@ class CompanionApp:
                             self._speak_async_if_idle(txt, engine="建造汇报", send_to_mc=False)
                         elif kind == "creeper_dodge":
                             self._notify(f"💥 {txt}", chime="creeper", color="#EF4444")
-                        elif kind in ("lava_escape", "retreat", "nether_warn", "stuck_alert"):
+                        elif kind in ("lava_escape", "retreat", "nether_warn", "stuck_alert", "deep_dark_avoid"):
                             self._notify(f"⚠ {txt}", chime="low_hp", color="#F59E0B")
+                            if self.cfg.local_event_chatter and kind == "deep_dark_avoid" and (now - self._last_local_chatter > 12.0):
+                                self._last_local_chatter = now
+                                self._quota_stats["local_0ms_handled"] += 1
+                                self._speak_async_if_idle(txt, engine="0ms避险", send_to_mc=False)
+                        elif kind in ("fireball_deflect", "totem_saved", "creaking_heart", "lumber_done", "combat_kill"):
+                            self._quota_stats["local_0ms_handled"] += 1
+                            color = "#22D3EE" if kind == "fireball_deflect" else "#34D399"
+                            self._notify(f"⚔ {txt}", chime="happy", color=color)
+                            if self.cfg.local_event_chatter and kind != "combat_kill" and (now - self._last_local_chatter > 10.0):
+                                self._last_local_chatter = now
+                                self._speak_async_if_idle(txt, engine="0ms战报", send_to_mc=False)
                         elif self.cfg.local_event_chatter and kind in ("rain_start", "night_fall", "low_hp", "spawned", "bot_death", "inv_full") and (now - self._last_local_chatter > 18.0):
                             self._last_local_chatter = now
+                            self._quota_stats["local_0ms_handled"] += 1
                             chime = "low_hp" if kind == "low_hp" else "ping"
                             self._speak_async_if_idle(txt, engine="0ms本地事件", send_to_mc=False)
                             if kind == "low_hp" and self.cfg.voice_sfx_mode != "silent":
@@ -920,8 +962,10 @@ class CompanionApp:
 
                 if self.cfg.proactive_enabled and not self.busy and self._turn_q.empty() and not self.tts.is_speaking:
                     now = time.monotonic()
-                    interval = max(15, self.cfg.proactive_interval_sec)
-                    if (now - self._last_proactive >= interval) and (now - self._last_interaction >= min(interval, 15)):
+                    base_interval = max(15, self.cfg.proactive_interval_sec)
+                    backoff_mult = (2 ** min(self._idle_vision_streak, 2)) if self.cfg.quota_saver_mode in ("balanced", "eco") else 1
+                    interval = min(180, base_interval * backoff_mult)
+                    if (now - self._last_proactive >= interval) and (now - self._last_interaction >= min(base_interval, 15)):
                         bot_on = self.bot_bridge.is_connected()
                         if bot_on and self.cfg.vision_mode == "smart":
                             self._last_proactive = now
@@ -981,6 +1025,12 @@ class CompanionApp:
             "companion_mode": self.cfg.companion_mode,
             "voice_sfx_mode": self.cfg.voice_sfx_mode,
             "survival_reflexes": self.cfg.survival_reflexes,
+            "quota_saver_mode": self.cfg.quota_saver_mode,
+            "quota_stats": {
+                **self._quota_stats,
+                "delta_chars_saved": self.bot_bridge.delta_chars_saved,
+                "cache_read": self._last_usage.get("cache_read", 0),
+            },
             "config": config_to_public_dict(self.cfg),
             "bot": bot_state,
             "bot_state": bot_state,
@@ -1111,6 +1161,11 @@ class CompanionApp:
             elif k == "vision_mode":
                 vm = VISION_MODE_ALIASES.get(str(v).lower().strip(), "smart")
                 self.cfg.vision_mode = vm
+            elif k == "quota_saver_mode":
+                qs = str(v).lower().strip()
+                if qs in QUOTA_SAVER_MODES:
+                    self.cfg.quota_saver_mode = qs
+                    self._idle_vision_streak = 0
             elif k == "hud_enabled":
                 self.cfg.hud_enabled = bool(v)
                 self.hud.set_visible(self.cfg.hud_enabled)
@@ -1423,6 +1478,22 @@ class CompanionApp:
         with self._bp_lock:
             self._bp_cache[(bp["source"], bp["id"], 0)] = bp
         return {"ok": True, "message": f"已生成「{bp['name']}」（{bp['total_blocks']} 块）", "blueprint": summarize_blueprint(bp, include_layer_y=0)}
+
+    def _panel_schematic_bilibili(self, body: dict[str, Any]) -> dict[str, Any]:
+        url = str(body.get("url") or "").strip()
+        if not url:
+            return {"ok": False, "error": "请输入 B 站视频链接或 BV 号"}
+        allow_draft = body.get("allow_ai_draft", True) is not False
+
+        def _ask_bili_architect(prompt: str) -> str:
+            return self.brain.ask_isolated(prompt, timeout_sec=65.0)
+
+        res = resolve_bilibili_blueprint(url, ask_architect_fn=_ask_bili_architect, allow_ai_draft=allow_draft)
+        if res.get("ok") and res.get("blueprint"):
+            bp_sum = res["blueprint"]
+            with self._bp_lock:
+                self._bp_cache.clear()
+        return res
 
     def _panel_build_start(self, body: dict[str, Any]) -> dict[str, Any]:
         source = str(body.get("source") or "preset")

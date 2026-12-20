@@ -95,7 +95,13 @@ class ScreenCapturer:
         hwnd, _, _ = get_foreground_mc_window()
         return hwnd is not None
 
-    def capture(self, only_mc_foreground: bool = True, force: bool = False) -> tuple[Path | None, float, bool]:
+    def capture(
+        self,
+        only_mc_foreground: bool = True,
+        force: bool = False,
+        max_dim_override: int | None = None,
+        jpeg_quality: int = 80,
+    ) -> tuple[Path | None, float, bool]:
         """Capture MC client area (or primary monitor if force=True).
 
         Returns (saved_path_or_None, diff_score_0_to_1, is_mc_foreground).
@@ -133,12 +139,14 @@ class ScreenCapturer:
 
         # Resize for fast vision token cost
         w, h = img.size
-        scale = min(1.0, self.max_dim / float(max(w, h)))
+        cap_dim = max(320, min(1920, int(max_dim_override))) if max_dim_override else self.max_dim
+        scale = min(1.0, cap_dim / float(max(w, h)))
         if scale < 1.0:
             img = img.resize((int(w * scale), int(h * scale)), Image.Resampling.LANCZOS)
 
         self.output_path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.output_path.with_suffix(".tmp.jpg")
-        img.save(tmp, format="JPEG", quality=80, optimize=True)
+        q = max(45, min(95, int(jpeg_quality)))
+        img.save(tmp, format="JPEG", quality=q, optimize=True)
         tmp.replace(self.output_path)
         return self.output_path, diff, is_mc

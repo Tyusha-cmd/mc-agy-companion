@@ -109,9 +109,16 @@ class AgyBrain:
         except Exception:
             pass
 
-    def _build_cmd(self, resume_id: str | None, *, use_schema: bool | None = None) -> list[str]:
+    def _build_cmd(
+        self,
+        resume_id: str | None,
+        *,
+        use_schema: bool | None = None,
+        model_override: str | None = None,
+        effort_override: str | None = None,
+    ) -> list[str]:
         agy_exe = resolve_agy_executable()
-        model_slug = resolve_model_slug(self.model, self.effort)
+        model_slug = resolve_model_slug(model_override or self.model, effort_override or self.effort)
         cmd = [
             agy_exe,
             "--input-format",
@@ -204,9 +211,20 @@ class AgyBrain:
             self._log(f"Reconfigured to model={self.model} effort={self.effort} (will resume={self.conversation_id})")
             return True
 
-    def ask_isolated(self, prompt_text: str, timeout_sec: float = 65.0) -> str:
+    def ask_isolated(
+        self,
+        prompt_text: str,
+        timeout_sec: float = 65.0,
+        model_override: str | None = None,
+        effort_override: str | None = None,
+    ) -> str:
         """Run a one-shot non-polluting agy prompt without touching the live companion session."""
-        cmd = self._build_cmd(resume_id=None, use_schema=False)
+        cmd = self._build_cmd(
+            resume_id=None,
+            use_schema=False,
+            model_override=model_override,
+            effort_override=effort_override,
+        )
         creationflags = 0x08000000 if os.name == "nt" else 0
         proc = subprocess.Popen(
             cmd,

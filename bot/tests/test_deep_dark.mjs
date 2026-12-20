@@ -194,14 +194,15 @@ function makeMockStore() {
   console.log('PASS: isPosInDeepDark blocks mining/tunneling near shrieker while allowing safe veins');
 }
 
-// 5. Static check: 'warden' must NOT appear in skills.js HOSTILE_NAMES
+// 5. Static check: 'warden' must NOT appear in skills.js HOSTILE_NAMES or combat.js ALL_HOSTILE_NAMES
 {
   const src = fs.readFileSync(new URL('../src/skills.js', import.meta.url), 'utf8');
   const m = src.match(/const HOSTILE_NAMES = new Set\(\[([\s\S]*?)\]\);/);
   assert.ok(m, 'HOSTILE_NAMES must exist in skills.js');
   assert.ok(!m[1].includes("'warden'") && !m[1].includes('"warden"'), 'warden must NOT be in HOSTILE_NAMES');
-  assert.ok(src.includes("ent.name === 'warden'"), 'guard loop must explicitly skip warden');
-  console.log('PASS: skills.js never attacks warden');
+  const csrc = fs.readFileSync(new URL('../src/combat.js', import.meta.url), 'utf8');
+  assert.ok(csrc.includes("filter((k) => k !== 'warden')") && csrc.includes("tactic: 'evade_stealth'"), 'combat.js must exclude and evade warden');
+  console.log('PASS: skills.js & combat.js never attack warden');
 }
 
 console.log('ALL_DEEP_DARK_TESTS_OK');

@@ -52,6 +52,12 @@ FAST_BOT_PATTERNS: list[tuple[re.Pattern[str], dict[str, Any], str]] = [
     (re.compile(r"^(?:暂停建造|先别建了|停工)$"), {"action": "build_pause"}, "好，建造先暂停保存进度啦！"),
     (re.compile(r"^(?:继续建造|接着建|继续施工)$"), {"action": "build_resume"}, "收到，继续施工！"),
     (re.compile(r"^(?:取消建造|不建了)$"), {"action": "build_cancel"}, "已取消当前建造任务。"),
+    # v4.2: 0ms PvE combat fast commands
+    (re.compile(r"^(?:清怪|清理怪物|周围清怪|帮忙清怪|帮我打怪)$"), {"action": "clear_mobs", "range": 18}, "战神模式启动！周围怪物交给我！"),
+    (re.compile(r"^(?:切弓|远程打|用弓箭|远程模式|切远程)$"), {"action": "combat_style", "target": "ranged"}, "好嘞，切换到远程弹道弓箭优先！"),
+    (re.compile(r"^(?:近战|贴脸打|近战模式|切近战)$"), {"action": "combat_style", "target": "melee"}, "收到，切换到纯近战跳劈！"),
+    (re.compile(r"^(?:自动战斗|战神模式|全能战斗)$"), {"action": "combat_style", "target": "auto"}, "已切回全能战神分怪专精策略！"),
+    (re.compile(r"^(?:撤退|快跑|别打了快跑|拉扯)$"), {"action": "retreat"}, "收到，立刻脱离战斗往你这边撤！"),
 ]
 
 _CRAFT_RE = re.compile(r"^(?:合成|做个|做一个|帮我做)\s*([^\s，。！？!?,]{1,12})$")
@@ -167,8 +173,14 @@ class BotBridge:
         self._last_event_id: int = 0
         self._cached_state: dict[str, Any] = {"connected": False}
         self._last_state_fetch: float = 0.0
+        self._last_prompt_state: dict[str, Any] = {}
+        self.delta_chars_saved: int = 0
         self.last_error: str = ""
         self.starting: bool = False
+
+    def reset_prompt_state(self) -> None:
+        with self._lock:
+            self._last_prompt_state = {}
 
     @staticmethod
     def env_status() -> dict[str, object]:
@@ -510,7 +522,7 @@ class BotBridge:
                     self._last_event_id = eid
         return evs
 
-    def format_state_for_prompt(self) -> str:
+    def format_state_for_prompt(self, *, use_delta: bool = True) -> str:
         st = self.get_state(max_age_sec=0.8)
         if not st.get("connected"):
             return ""
@@ -520,21 +532,83 @@ class BotBridge:
         task = st.get("activeTask") or {}
         mood = st.get("mood") or {}
         rstats = st.get("reflex_stats") or {}
+        cstats = st.get("combat_stats") or {}
+
+        snap = {
+            "mode": st.get("mode") or st.get("companionMode") or "follow",
+            "hp": st.get("hp"),
+            "food": st.get("food"),
+            "px": round(float(pos.get("x") or 0), 0),
+            "py": round(float(pos.get("y") or 0), 0),
+            "pz": round(float(pos.get("z") or 0), 0),
+            "dim": st.get("dimension"),
+            "ownerDist": st.get("ownerDist"),
+            "isNight": st.get("isNight"),
+            "isRaining": st.get("isRaining"),
+            "guard": bool(st.get("guardEnabled")),
+            "inDeepDark": bool(st.get("inDeepDark")),
+            "mood": mood.get("mood", "cheerful"),
+            "task": task.get("detail") or task.get("name") or "",
+            "mobs": ", ".join(mobs),
+            "inv": ", ".join(inv_items[:14]),
+            "lastReflex": rstats.get("lastReflex") or "",
+            "target": cstats.get("targetName") or "",
+        }
+
         lines = [
-            f"[BOT_STATE] 你正以实体伙伴「{st.get('username')}」的身份在 MC 26.2 世界里陪他玩！模式={st.get('mode') or st.get('companionMode') or 'follow'}",
-            f"HP={st.get('hp')}/20, 饱食={st.get('food')}/20, 坐标=({pos.get('x')},{pos.get('y')},{pos.get('z')}), 维度={st.get('dimension')}",
-            f"主人={st.get('ownerName') or '未知'}, 距离={st.get('ownerDist')}格, 夜晚={st.get('isNight')}, 下雨={st.get('isRaining')}, 护卫={'开' if st.get('guardEnabled') else '关'}",
+            f"[BOT_STATE] 你正以实体伙伴「{st.get('username')}」的身份在 MC 26.2 世界里陪他玩！模式={snap['mode']}",
+            f"HP={snap['hp']}/20, 饱食={snap['food']}/20, 坐标=({pos.get('x')},{pos.get('y')},{pos.get('z')}), 维度={snap['dim']}",
+            f"主人={st.get('ownerName') or '未知'}, 距离={snap['ownerDist']}格, 夜晚={snap['isNight']}, 下雨={snap['isRaining']}, 护卫={'开' if snap['guard'] else '关'}",
         ]
         if mood:
             lines.append(f"[MOOD: {mood.get('mood', 'cheerful')} energy={mood.get('energy', 85)}]")
-        if rstats.get("lastReflex"):
-            lines.append(f"最近避险: {rstats.get('lastReflex')}")
-        if st.get("inDeepDark"):
+        if snap["lastReflex"]:
+            lines.append(f"最近避险: {snap['lastReflex']}")
+        if snap["inDeepDark"]:
             lines.append("⚠ 正处于/临近深暗之域(已潜行避险，切勿大声行动或硬打监守者)")
-        if task:
-            lines.append(f"当前任务: {task.get('detail') or task.get('name')}")
+        if snap["target"]:
+            lines.append(f"交战目标: {snap['target']} ({cstats.get('activeTactic') or ''})")
+        if snap["task"]:
+            lines.append(f"当前任务: {snap['task']}")
         if mobs:
-            lines.append("附近生物: " + ", ".join(mobs))
+            lines.append("附近生物: " + snap["mobs"])
         if inv_items:
-            lines.append("随身背包: " + ", ".join(inv_items[:14]))
-        return "\n".join(lines)
+            lines.append("随身背包: " + snap["inv"])
+        full_text = "\n".join(lines)
+
+        with self._lock:
+            prev = self._last_prompt_state
+            if not use_delta or not prev:
+                self._last_prompt_state = snap
+                return full_text
+
+            deltas: list[str] = []
+            if snap["mode"] != prev.get("mode"):
+                deltas.append(f"模式={snap['mode']}")
+            if snap["hp"] != prev.get("hp") or snap["food"] != prev.get("food"):
+                deltas.append(f"HP={snap['hp']}/20,饱食={snap['food']}/20")
+            moved = abs(snap["px"] - float(prev.get("px", 0))) + abs(snap["py"] - float(prev.get("py", 0))) + abs(snap["pz"] - float(prev.get("pz", 0)))
+            if moved > 3 or snap["dim"] != prev.get("dim"):
+                deltas.append(f"坐标=({pos.get('x')},{pos.get('y')},{pos.get('z')})[{snap['dim']}]")
+            if snap["isNight"] != prev.get("isNight") or snap["isRaining"] != prev.get("isRaining"):
+                deltas.append(f"夜晚={snap['isNight']},下雨={snap['isRaining']}")
+            if snap["guard"] != prev.get("guard"):
+                deltas.append(f"护卫={'开' if snap['guard'] else '关'}")
+            if snap["inDeepDark"] != prev.get("inDeepDark") or snap["inDeepDark"]:
+                deltas.append("⚠深暗之域潜行中" if snap["inDeepDark"] else "已脱离深暗之域")
+            if snap["target"] != prev.get("target"):
+                deltas.append(f"交战={snap['target'] or '无'}")
+            if snap["task"] != prev.get("task"):
+                deltas.append(f"任务={snap['task'] or '空闲'}")
+            if snap["mobs"] != prev.get("mobs"):
+                deltas.append(f"附近生物={snap['mobs'] or '无'}")
+            if snap["inv"] != prev.get("inv"):
+                deltas.append(f"背包变动={snap['inv'][:120] or '空'}")
+            if snap["lastReflex"] != prev.get("lastReflex") and snap["lastReflex"]:
+                deltas.append(f"避险={snap['lastReflex']}")
+
+            self._last_prompt_state = snap
+            delta_text = "[BOT_DELTA] " + (" | ".join(deltas) if deltas else "状态无显著变化")
+            saved = max(0, len(full_text) - len(delta_text))
+            self.delta_chars_saved += saved
+            return delta_text

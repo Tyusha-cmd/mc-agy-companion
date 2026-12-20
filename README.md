@@ -1,6 +1,6 @@
-# MC AGY Companion v4.0
+# MC AGY Companion v4.2
 
-> 基于 **Antigravity CLI (`agy`)** + **Zero-CDN 三主题 Atelier 独立桌面控制台（活态 3D 舞台 / 传送点 / 记忆便签 / 共享箱 / 材料差额）** + **MC 26.2 实体陪玩（ViaProxy + Mineflayer，零额外物品）** + **战术生存反射 + 递归自动合成 + 智能熔炼** + **`.litematic` / `.schem` / AI 双模式蓝图建造** + **SenseVoice-Small (CPU 离线语音) & 森语气泡音效** 的 Minecraft 26.2 全能陪玩搭子。
+> 基于 **Antigravity CLI (`agy`)** + **Zero-CDN 三主题 Atelier 独立桌面控制台** + **全怪物 PvE 战神引擎（40 种怪物专精 / 0 AGY 额度）** + **B 站教程双通道投影解析** + **零损智商 AGY 额度省流策略** + **自动寻林伐木（高树搭柱 / 2×2 螺旋 / 滚动 3 棵吸苗）** + **深暗之域五层潜行避险** 的 Minecraft 26.2 全能陪玩搭子。
 
 ![Control Panel Preview](assets/panel_preview.png)
 
@@ -13,6 +13,22 @@
 - **启动自动弹出**：双击桌面 **`启动MC陪玩`** 后自动以无边框独立窗口打开（Edge / Chrome `--app=` 模式）。
 - **随时唤起**：游戏内或桌面随时按 **`Alt+P`**。
 - **托盘菜单**：右键系统托盘图标 → 点击加粗默认项 **`打开独立控制面板 (Alt+P)`**。
+
+## v4.2 新增亮点（零额外 MC 物品 / 0 显存 / 纯 JS）
+
+- **全怪物 PvE 战神战斗引擎 (`bot/src/combat.js`，0 AGY 额度消耗)**：借鉴 `minecraftHawkEye`（抛物线重力/阻力迭代弹道预判）与 `mineflayer-custom-pvp`（1.9+ 蓄力冷却、跳劈 1.5× 暴击、W-Tap 疾跑击退、举盾走位），内置 **40 种怪物分怪专精策略**：
+  - 监守者 `warden` 绝对避战交由深暗之域潜行撤离；嘎吱怪 `creaking` 自动找并拆毁 `creaking_heart` 核心；旋风人 `breeze` 免疫箭矢强制纯近战；恶魂火球 / 潜影贝追踪弹自动反打弹反；苦力怕风筝+举盾；末影人防对视修脚；女巫/洞穴蜘蛛/凋灵骷髅/远古守卫者自动喝牛奶解异常；血量 ≤9 自动切副手不死图腾 + 金苹果 + 抗火药水；≥3 只群怪防包围拉扯。
+  - 支持 0ms 语音/聊天指令：`清怪`、`切弓`、`近战`、`战神模式`、`撤退`。
+- **B 站建筑教程双通道解析器 (`src/bilibili_blueprint.py`)**：
+  - **通道 A（0 额度 100% 精准）**：抓简介 + UP 主置顶评论 + 热评，直链 `.litematic`/`.schem` 自动安全下载导入（含 HTTPS + SSRF 私网拦截 + 15MB 上限），网盘链接自动提取并高亮**提取码**；
+  - **通道 B（无投影兜底）**：使用独立隔离 AGY 会话读取标题/简介/分P/置顶评论/CC 字幕摘要，编译生成参考草图并明示提示（生电仍优先用 `.litematic`）。
+- **零损智商 AGY 额度省流策略 (`quota_saver_mode`: `balanced` / `eco` / `max`)**：
+  - 增量状态 Prompt（`[BOT_DELTA]` 仅传变动字段，保护 KV 缓存命中）；
+  - 静止画面指数退避 + 960px/q72 看屏压缩；
+  - `eco` 模式下主动巡检分流独立 `Hydrogen-Low`（绝不污染 `Helium` 主对话缓存）；
+  - 战斗击杀/反弹火球/图腾保命/深暗避险/伐木完工全部 0ms 本地播报，并在控制台实时显示 `quota_stats`。
+- **自动寻林伐木 + 滚动吸苗补种 (`bot/src/lumberjack.js`)**：普通树直砍、1×1 高树搭柱清枝拆柱、2×2 巨树内部螺旋阶梯、防拆木屋保护；每砍 3 棵滚动回访 + **13 格**大半径吸苗 + 轻拍低处腐烂树叶 + 整批结束二次扫尾。
+- **深暗之域五层潜行避险 (`bot/src/reflex.js`)**：7 种幽匿/强化深板岩同时屏蔽寻路与挖掘，5 级实时侦测（监守者 `<28m` / 尖啸体与感测体 `<12m` / 黑暗效果 / `deep_dark` 群系 / 幽匿 `<8m`），触发后自动蹲下潜行、停止挖矿与自动插火把并静步撤离。
 
 ## v4.0 核心升级（吸收 Mindcraft / GeminiCat / minecraft-companion / Voyager / Project AIRI / Baritone / Litematica 精华）
 

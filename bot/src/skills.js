@@ -83,11 +83,12 @@ function safeCount(raw, fallback = 4, min = 1, max = 64) {
 }
 
 export class CompanionSkills {
-  constructor(getBot, store, body, getBuilder = null) {
+  constructor(getBot, store, body, getBuilder = null, getCombat = null) {
     this.getBot = getBot;
     this.store = store;
     this.body = body;
     this.getBuilder = getBuilder;
+    this.getCombat = getCombat;
     this.mode = 'idle'; // 'idle' | 'follow' | 'mining' | 'fishing' | 'chopping' | 'farming' | 'tunneling' | 'crafting'
     this.stopToken = 0;
     this._lastAutoTorchAt = 0;
@@ -191,6 +192,34 @@ export class CompanionSkills {
         return this.digTunnel(safeCount(payload.length ?? payload.count, 8, 2, 32));
       case 'plan':
         return this.runPlan(payload.steps || [], payload.name || '多步计划');
+      case 'clear_mobs': {
+        const combat = this.getCombat ? this.getCombat() : null;
+        if (combat) {
+          this.store.config.guardEnabled = true;
+          const engaged = combat.tick({ forceEngage: true, scanRange: safeCount(payload.range ?? 18, 18, 6, 28) });
+          return { ok: true, message: engaged ? '已开启战神清怪模式，正在清理周围怪物！' : '周围挺安全的，暂时没有发现怪物～' };
+        }
+        return this.toggleGuard(true);
+      }
+      case 'combat_style': {
+        const st = ['auto', 'melee', 'ranged'].includes(target) ? target : 'auto';
+        this.store.combatStyle = st;
+        const lbl = st === 'ranged' ? '远程弓箭优先' : st === 'melee' ? '纯近战跳劈' : '自动全能战神';
+        return { ok: true, combatStyle: st, message: `战斗风格已切换为「${lbl}」` };
+      }
+      case 'retreat': {
+        this.stopAll(true);
+        const ownerInfo = this.store.findOwnerEntity(bot);
+        const home = this.store.getWaypoint('home');
+        if (ownerInfo) {
+          bot.pathfinder?.setGoal?.(new goals.GoalNear(ownerInfo.entity.position.x, ownerInfo.entity.position.y, ownerInfo.entity.position.z, 2.5));
+          return { ok: true, message: '收到，立刻脱离战斗往你身边撤！' };
+        }
+        if (home && home.dimension === String(bot.game?.dimension || 'minecraft:overworld')) {
+          return this.goHome();
+        }
+        return { ok: true, message: '已停止进攻并就地戒备撤退！' };
+      }
       case 'sync_waypoints':
         if (Array.isArray(payload.waypoints)) {
           for (const wp of payload.waypoints) {
@@ -896,35 +925,21 @@ export class CompanionSkills {
       this.sleepNearbyBed().catch(() => {});
     }
 
-    // 2. Guard nearby hostile mobs (respects build/mining/chopping/fishing/builder modes + creeper/Deep Dark safety)
+    // 2. Guard nearby hostile mobs (delegated to 20 TPS CombatEngine; fallback keeps basic guard safe)
     const busyMode = isBuilding || this.store.inDeepDark || cMode === 'builder' || ['mining', 'chopping', 'fishing', 'farming', 'tunneling', 'crafting'].includes(this.mode);
     if (this.store.config.guardEnabled && !bot.isSleeping && !busyMode) {
+      const combat = this.getCombat ? this.getCombat() : null;
       const ownerInfo = this.store.findOwnerEntity(bot);
       const anchor = ownerInfo ? ownerInfo.entity.position : bot.entity.position;
       const leash = cMode === 'guard' ? 18 : 14;
-      const scanRange = cMode === 'guard' ? 12 : 7.5;
+      const scanRange = cMode === 'guard' ? 16 : 11;
       if (bot.pvp?.target && ownerInfo && bot.entity.position.distanceTo(ownerInfo.entity.position) > leash) {
         bot.pvp.stop();
         bot.pathfinder.setGoal(new goals.GoalNear(anchor.x, anchor.y, anchor.z, 3));
         return;
       }
-      let threat = null;
-      let bestDist = scanRange;
-      for (const ent of Object.values(bot.entities || {})) {
-        if (!ent || !ent.position) continue;
-        if (!HOSTILE_NAMES.has(ent.name || '')) continue;
-        // Never melee creepers (reflex.js handles dodge + shield!) or the Warden
-        if (ent.name === 'creeper' || ent.name === 'warden') continue;
-        const d = ent.position.distanceTo(anchor);
-        if (d < bestDist) {
-          bestDist = d;
-          threat = ent;
-        }
-      }
-      if (threat && !bot.pvp?.target && (bot.health ?? 20) > 8) {
-        equipBestWeapon(bot, { ensureShield: true }).catch(() => {});
-        bot.pvp.attack(threat);
-        this.store.emitEvent('guard_engage', `发现 ${threat.name}，正在护卫！`);
+      if (combat && (bot.health ?? 20) > 8) {
+        combat.tick({ scanRange, anchorPos: anchor });
       }
     }
 

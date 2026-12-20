@@ -160,6 +160,12 @@ VOICE_SFX_MODES: dict[str, str] = {
     "silent": "纯字幕静音",
 }
 
+QUOTA_SAVER_MODES: dict[str, str] = {
+    "balanced": "均衡省流",
+    "eco": "极限省流",
+    "max": "全开体验",
+}
+
 
 def default_fallback_providers() -> dict[str, dict[str, Any]]:
     return {
@@ -245,6 +251,7 @@ class CompanionConfig:
     mc_log_path: str = ""
     use_json_schema: bool = False
     vision_mode: str = "smart"  # "smart" | "always" | "off"
+    quota_saver_mode: str = "balanced"  # "balanced" | "eco" | "max"
     local_event_chatter: bool = True
     panel_port: int = 8780
     open_panel_on_start: bool = True
@@ -338,6 +345,9 @@ def _validate_merged_dict(merged: dict[str, Any]) -> dict[str, Any]:
     merged["companion_mode"] = cm if cm in COMPANION_MODES else "follow"
 
     merged["survival_reflexes"] = bool(merged.get("survival_reflexes", True))
+
+    qs = str(merged.get("quota_saver_mode") or "balanced").lower().strip()
+    merged["quota_saver_mode"] = qs if qs in QUOTA_SAVER_MODES else "balanced"
 
     try:
         merged["proactive_interval_sec"] = max(15, min(300, int(merged.get("proactive_interval_sec", 20))))

@@ -286,6 +286,7 @@ class PanelServer:
                     "/api/schematics/material_diff": "schematic_material_diff",
                     "/api/schematics/upload": "schematic_upload",
                     "/api/schematics/generate": "schematic_generate",
+                    "/api/schematics/bilibili": "schematic_bilibili",
                     "/api/build/start": "build_start",
                     "/api/build/pause": "build_pause",
                     "/api/build/resume": "build_resume",

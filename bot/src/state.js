@@ -59,6 +59,16 @@ export class BotStateStore {
       lastReflex: '',
     };
     this.inDeepDark = false;
+    this.combatStyle = 'auto'; // 'auto' | 'melee' | 'ranged'
+    this.combatStats = {
+      kills: 0,
+      crits: 0,
+      bowShots: 0,
+      fireballsDeflected: 0,
+      totemSwaps: 0,
+      activeTactic: '',
+      targetName: '',
+    };
     this.mood = {
       mood: 'cheerful', // cheerful | focused | worried | sleepy | proud
       energy: 88,
@@ -89,6 +99,16 @@ export class BotStateStore {
     this.reflexStats.lastReflex = String(label || statKey || '');
     if (statKey === 'creeperDodges' || statKey === 'lavaEscapes') {
       this.setMood('worried', Math.max(25, this.mood.energy - 8));
+    }
+  }
+
+  recordCombat(statKey, label = '') {
+    if (statKey && statKey in this.combatStats && typeof this.combatStats[statKey] === 'number') {
+      this.combatStats[statKey] += 1;
+    }
+    if (label) this.reflexStats.lastReflex = String(label);
+    if (statKey === 'kills' || statKey === 'fireballsDeflected') {
+      this.setMood('proud', Math.min(100, this.mood.energy + 4));
     }
   }
 
@@ -315,6 +335,8 @@ export class BotStateStore {
       skinVariant: this.config.skinVariant,
       cpmEmotesEnabled: this.config.cpmEmotesEnabled,
       reflex_stats: { ...this.reflexStats },
+      combat_stats: { ...this.combatStats },
+      combatStyle: this.combatStyle,
       inDeepDark: Boolean(this.inDeepDark),
       mood: { ...this.mood },
       scannedChests: this.scannedChests.slice(-60),

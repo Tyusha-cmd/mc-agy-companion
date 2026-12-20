@@ -616,16 +616,32 @@ function renderState(s) {
   document.querySelectorAll('[data-vsfx]').forEach((b) => b.classList.toggle('active', b.dataset.vsfx === vsfx));
   document.querySelectorAll('[data-vision]').forEach((b) => b.classList.toggle('active', b.dataset.vision === (cfg.vision_mode || 'smart')));
 
-  // Reflex stats pill in Bot tab
+  const qsaver = s.quota_saver_mode || cfg.quota_saver_mode || 'balanced';
+  document.querySelectorAll('[data-qsaver]').forEach((b) => b.classList.toggle('active', b.dataset.qsaver === qsaver));
+  const qStats = s.quota_stats || {};
+  const qPill = document.getElementById('quota-stats-pill');
+  if (qPill) {
+    const localN = Number(qStats.local_0ms_handled || 0) + Number(qStats.vision_skipped_idle || 0);
+    const savedChars = Number(qStats.delta_chars_saved || 0);
+    const ecoN = Number(qStats.eco_routed || 0);
+    const cacheN = Number(qStats.cache_read || 0);
+    qPill.textContent = (localN || savedChars || ecoN || cacheN)
+      ? `省 ${localN} 次 · 省字 ${savedChars} · 缓存 ${cacheN}`
+      : '省流统计待命中';
+  }
+
+  // Reflex & Combat stats pill in Bot tab
   const rStats = botState.reflex_stats || {};
+  const cStats = botState.combat_stats || {};
   const rPill = document.getElementById('reflex-stats-pill');
   if (rPill) {
     const dodges = Number(rStats.creeperDodges || 0);
     const lava = Number(rStats.lavaEscapes || 0);
-    const unstucks = Number(rStats.unstucks || 0);
-    rPill.textContent = (dodges || lava || unstucks)
-      ? `防爆 ${dodges} · 岩浆 ${lava} · 脱困 ${unstucks}`
-      : '避险守护待命中';
+    const dd = Number(rStats.deepDarkAvoids || 0);
+    const kills = Number(cStats.kills || 0);
+    rPill.textContent = (dodges || lava || dd || kills)
+      ? `防爆 ${dodges} · 岩浆 ${lava} · 深暗 ${dd} · 战果 ${kills}`
+      : '避险与战神待命中';
   }
 
   // Multi-Step Plan Timeline
@@ -1376,6 +1392,67 @@ async function generateAiBlueprint() {
   }
 }
 
+async function parseBilibiliBlueprint() {
+  const inp = document.getElementById('bili-url-input');
+  const box = document.getElementById('bili-result');
+  const url = (inp?.value || '').trim();
+  if (!url) return toast('请先粘贴 B 站视频链接或 BV 号', true);
+  const btn = document.getElementById('btn-bili-parse');
+  btn.disabled = true;
+  btn.textContent = '解析中…';
+  if (box) {
+    box.classList.remove('hidden');
+    box.textContent = '正在抓取简介与置顶评论投影链接…';
+  }
+  try {
+    const out = await api('/api/schematics/bilibili', {
+      method: 'POST',
+      body: JSON.stringify({ url, allow_ai_draft: true }),
+    });
+    if (out.channel === 'cloud_links' && Array.isArray(out.links)) {
+      if (box) {
+        box.replaceChildren();
+        const tip = document.createElement('div');
+        tip.textContent = out.message || '找到以下投影链接：';
+        box.appendChild(tip);
+        out.links.forEach((lk) => {
+          const row = document.createElement('div');
+          row.style.marginTop = '4px';
+          const a = document.createElement('a');
+          a.className = 'text-link';
+          a.href = lk.url;
+          a.target = '_blank';
+          a.rel = 'noopener noreferrer';
+          a.textContent = lk.host || lk.url;
+          row.appendChild(a);
+          if (lk.code) {
+            const sp = document.createElement('span');
+            sp.textContent = ` · 提取码: ${lk.code}`;
+            row.appendChild(sp);
+          }
+          box.appendChild(row);
+        });
+      }
+      toast('已提取 UP 主投影网盘链接！');
+    } else if (out.blueprint?.id) {
+      if (box) {
+        box.textContent = out.warning || out.message || '已导入蓝图！';
+      }
+      toast(out.message || '解析成功！');
+      await loadSchematics(true);
+      selectBlueprint(out.blueprint.source, out.blueprint.id);
+    } else if (box) {
+      box.textContent = out.message || out.error || '未找到投影';
+    }
+  } catch (e) {
+    if (box) box.textContent = '解析失败：' + e.message;
+    toast('解析失败：' + e.message, true);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '解析';
+  }
+}
+
 async function startBuildCurrent() {
   if (!currentBp) return toast('请先选择要建造的蓝图', true);
   const anchor = document.getElementById('bld-anchor').value;
@@ -1591,6 +1668,16 @@ async function setVisionMode(mode) {
   try {
     await api('/api/config', { method: 'POST', body: JSON.stringify({ vision_mode: mode }) });
     toast('已切换看屏策略');
+    await refreshState();
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
+async function setQuotaSaverMode(mode) {
+  try {
+    await api('/api/config', { method: 'POST', body: JSON.stringify({ quota_saver_mode: mode }) });
+    toast('已切换 AGY 额度省流策略');
     await refreshState();
   } catch (e) {
     toast(e.message, true);
