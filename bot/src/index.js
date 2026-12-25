@@ -11,20 +11,14 @@ import { BotStateStore, VALID_COMPANION_MODES } from './state.js';
 import { BodyController } from './body.js';
 import { CompanionSkills } from './skills.js';
 import { BlueprintBuilder } from './builder.js';
-import { SurvivalReflex, hardenMovements } from './reflex.js';
+import { SurvivalReflex, hardenMovements, BANNED_FOODS } from './reflex.js';
 import { CombatEngine } from './combat.js';
 import { equipBestArmor } from './equip.js';
+import { buildPovSnapshot } from './pov.js';
 
 const { pathfinder, Movements } = pkgPathfinder;
 
-const TOXIC_BANNED_FOOD = [
-  'rotten_flesh',
-  'pufferfish',
-  'poisonous_potato',
-  'spider_eye',
-  'chorus_fruit',
-  'suspicious_stew',
-];
+const TOXIC_BANNED_FOOD = Array.from(BANNED_FOODS);
 
 const args = process.argv.slice(2);
 const argVal = (flag, fallback) => {
@@ -53,7 +47,10 @@ const store = new BotStateStore({
   companionMode: process.env.BOT_COMPANION_MODE || 'follow',
   skinVariant: process.env.BOT_SKIN_VARIANT || 'mint_3d',
   cpmEmotesEnabled: process.env.BOT_CPM_EMOTES !== '0',
+  autoCorpseRun: process.env.BOT_AUTO_CORPSE_RUN === '1',
 });
+
+let lastCorpseRunAt = 0;
 
 let bot = null;
 const body = new BodyController(() => bot, store);
@@ -167,6 +164,10 @@ function connectBot() {
     }
   });
 
+  instance.on('entityHurt', (ent) => {
+    try { combat.recordEntityHurt(ent, instance); } catch {}
+  });
+
   instance.on('death', () => {
     const pos = instance.entity?.position;
     const dim = String(instance.game?.dimension || 'minecraft:overworld');
@@ -179,8 +180,17 @@ function connectBot() {
         dimension: dim,
         tag: '阵亡点',
       };
+      store.lastDeathPos = { x: wp.x, y: wp.y, z: wp.z, dimension: dim, at: Date.now() };
       store.setWaypoint('last_death', wp);
       store.emitEvent('bot_death', '呜呜我挂掉重生了！已记下阵亡坐标。', { waypoint: wp });
+      if (store.config.autoCorpseRun && Date.now() - lastCorpseRunAt > 90000) {
+        lastCorpseRunAt = Date.now();
+        setTimeout(() => {
+          if (store.connected) {
+            skills.execute({ action: 'recover_items' }).catch(() => {});
+          }
+        }, 2800);
+      }
     } else {
       store.emitEvent('bot_death', '呜呜我挂掉重生了！');
     }
@@ -337,6 +347,12 @@ const server = http.createServer(async (req, res) => {
       snap.buildStatus = builder.getStatus();
       return sendJson(res, 200, snap);
     }
+    if (req.method === 'GET' && p === '/pov') {
+      if (!store.connected || !bot || !bot.entity) {
+        return sendJson(res, 200, { ok: false, connected: false });
+      }
+      return sendJson(res, 200, buildPovSnapshot(bot, store));
+    }
     if (req.method === 'GET' && p === '/build/status') {
       return sendJson(res, 200, builder.getStatus());
     }
@@ -374,7 +390,7 @@ const server = http.createServer(async (req, res) => {
       if (!bodyRes.ok) return sendJson(res, bodyRes.status, { ok: false, error: bodyRes.error });
       const data = bodyRes.data;
       if ('owner' in data && typeof data.owner === 'string') store.config.owner = data.owner.trim();
-      for (const k of ['guardEnabled', 'autoTorch', 'autoSleep', 'autoEat', 'cpmEmotesEnabled', 'survivalReflexes']) {
+      for (const k of ['guardEnabled', 'autoTorch', 'autoSleep', 'autoEat', 'cpmEmotesEnabled', 'survivalReflexes', 'autoCorpseRun']) {
         if (k in data) store.config[k] = Boolean(data[k]);
       }
       if ('skinVariant' in data && typeof data.skinVariant === 'string') {

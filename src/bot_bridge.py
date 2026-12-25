@@ -65,6 +65,14 @@ FAST_BOT_PATTERNS: list[tuple[re.Pattern[str], dict[str, Any], str]] = [
     (re.compile(r"^(?:切换矿洞模式|矿洞探险|探险模式)$"), {"action": "apply_preset", "preset": "cave_miner"}, "已切换到「矿洞探险」预设！"),
     (re.compile(r"^(?:查村民交易|扫描村民|看看村民卖什么|查村民)$"), {"action": "scan_villagers"}, "我这就去附近扫一圈村民交易单！"),
     (re.compile(r"^(?:找经验修补|找修补书|找经验修补书)$"), {"action": "scan_villagers", "query": "mending"}, "我去附近村民里找找有没有经验修补～"),
+    # v6.0: Storage sort, animal breeding, corpse run, alchemy & elytra
+    (re.compile(r"^(?:分类理箱|整理箱子|自动理箱|归类箱子)$"), {"action": "sort_chests", "maxDist": 16}, "收到！我去把东西按矿石/木头/红石/农产分类归入箱子！"),
+    (re.compile(r"^(?:喂动物|繁殖动物|喂养动物|喂牛羊)$"), {"action": "breed_animals", "maxDist": 18}, "我这就拿着口粮去喂附近的小动物～"),
+    (re.compile(r"^(?:种田喂动物|打理农场|农场一条龙)$"), {"action": "farm_and_breed"}, "好嘞，收菜补种加喂动物一条龙！"),
+    (re.compile(r"^(?:去捡包|跑尸|捡装备|捡掉落物|回去捡东西)$"), {"action": "recover_items"}, "收到！我往上次死亡坐标冲去捡装备！"),
+    (re.compile(r"^(?:去附魔|帮我附魔|自动附魔)$"), {"action": "enchant_item", "tier": 2}, "我去附近附魔台看看能不能附个好词条～"),
+    (re.compile(r"^(?:去酿药|酿火抗|酿药水|自动酿药)$"), {"action": "brew_potion", "potion": "fire_resistance"}, "我去酿造台看看材料够不够酿火抗药水！"),
+    (re.compile(r"^(?:开鞘翅跟飞|鞘翅跟飞|飞过来|滑翔过来)$"), {"action": "elytra_follow"}, "检查鞘翅和天空，准备起飞跟上你！"),
 ]
 
 _CRAFT_RE = re.compile(r"^(?:合成|做个|做一个|帮我做)\s*([^\s，。！？!?,]{1,12})$")
@@ -369,6 +377,7 @@ class BotBridge:
                 "companionMode": cfg.companion_mode,
                 "skinVariant": cfg.skin_variant,
                 "cpmEmotesEnabled": cfg.cpm_emotes_enabled,
+                "autoCorpseRun": cfg.auto_corpse_run,
             },
             timeout=1.5,
         )
@@ -512,6 +521,14 @@ class BotBridge:
             return dict(data)
         with self._lock:
             return dict(self._cached_state)
+
+    def get_pov(self) -> dict[str, Any]:
+        if not self.is_process_running():
+            return {"ok": False, "error": "实体伙伴未连接"}
+        code, data = self._http_json("GET", "/pov", None, timeout=1.0)
+        if code == 200 and isinstance(data, dict):
+            return data
+        return {"ok": False, "error": "获取视角快照失败"}
 
     def poll_events(self) -> list[dict[str, Any]]:
         if not self.is_process_running():

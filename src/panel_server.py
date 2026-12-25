@@ -15,10 +15,32 @@ from urllib.parse import parse_qs, urlparse
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 PANEL_DIR = ROOT_DIR / "panel"
+VENDOR_DIR = PANEL_DIR / "vendor"
 ASSETS_DIR = ROOT_DIR / "assets"
 KB_ITEMS_PATH = ROOT_DIR / "kb" / "items_zh.json"
 MAX_BODY_BYTES = 16 * 1024 * 1024
 LOCAL_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+_ALLOWED_VENDOR_EXTS = frozenset({".js", ".css", ".txt", ".json"})
+
+
+def _safe_vendor_path(name: str) -> tuple[Path | None, str]:
+    clean = str(name or "").strip()
+    if not clean or "/" in clean or "\\" in clean or ".." in clean or clean.startswith("."):
+        return None, ""
+    fp = (VENDOR_DIR / clean).resolve()
+    try:
+        fp.relative_to(VENDOR_DIR.resolve())
+    except ValueError:
+        return None, ""
+    if fp.suffix.lower() not in _ALLOWED_VENDOR_EXTS or not fp.is_file():
+        return None, ""
+    ct_map = {
+        ".js": "application/javascript; charset=utf-8",
+        ".css": "text/css; charset=utf-8",
+        ".txt": "text/plain; charset=utf-8",
+        ".json": "application/json; charset=utf-8",
+    }
+    return fp, ct_map.get(fp.suffix.lower(), "application/octet-stream")
 
 
 def _is_allowed_host(host_header: str) -> bool:
@@ -222,6 +244,31 @@ class PanelServer:
                             ct = "text/css; charset=utf-8" if p.endswith(".css") else "application/javascript; charset=utf-8"
                             return self._send_bytes(200, f.read_bytes(), ct)
                         return self._send_json(404, {"error": "missing"})
+
+                    if p.startswith("/vendor/"):
+                        name = p[len("/vendor/"):]
+                        fp, ct = _safe_vendor_path(name)
+                        if fp is None:
+                            return self._send_json(404, {"error": "vendor asset not found"})
+                        return self._send_bytes(200, fp.read_bytes(), ct)
+
+                    if p.startswith("/api/mc-icon/") and p.endswith(".png"):
+                        name = p[len("/api/mc-icon/") : -4]
+                        fn = parent.handlers.get("get_mc_icon")
+                        data = fn(name) if fn else None
+                        if not data:
+                            return self._send_json(404, {"ok": False, "error": "icon not found"})
+                        self.send_response(200)
+                        self.send_header("Content-Type", "image/png")
+                        self.send_header("Content-Length", str(len(data)))
+                        self.send_header("Cache-Control", "public, max-age=86400")
+                        self.end_headers()
+                        self.wfile.write(data)
+                        return
+
+                    if p == "/api/bot/pov":
+                        fn = parent.handlers.get("get_bot_pov")
+                        return self._send_json(200, fn() if fn else {"ok": False, "connected": False, "pov": None})
 
                     if p.startswith("/api/assets/"):
                         name = p[len("/api/assets/"):]

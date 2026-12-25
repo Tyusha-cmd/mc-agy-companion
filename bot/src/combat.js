@@ -217,6 +217,44 @@ export class CombatEngine {
     this._lastKillCheckIds = new Map();
     this._lastHeartScanAt = 0;
     this._cachedHeartPos = null;
+    // v6.0: Bloodhound-style damage attribution (entityId -> { at, victim, name })
+    this.recentAggressors = new Map();
+  }
+
+  recordEntityHurt(hurtEntity, bot) {
+    if (!hurtEntity || !hurtEntity.position || !bot) return;
+    const ownerLower = String(this.store?.config?.owner || '').toLowerCase();
+    const isBot = hurtEntity === bot.entity || hurtEntity.id === bot.entity?.id;
+    const isOwner = Boolean(ownerLower && hurtEntity.type === 'player' && String(hurtEntity.username || '').toLowerCase() === ownerLower);
+    if (!isBot && !isOwner) return;
+
+    const now = Date.now();
+    // Prune stale entries (>8s)
+    for (const [id, info] of this.recentAggressors.entries()) {
+      if (now - info.at > 8000) this.recentAggressors.delete(id);
+    }
+
+    // Find closest hostile mob OR projectile shooter within 16m of victim
+    const hp = hurtEntity.position;
+    let bestAttacker = null;
+    let bestDist = 18;
+    for (const ent of Object.values(bot.entities || {})) {
+      if (!ent || !ent.position || ent === bot.entity || ent === hurtEntity) continue;
+      const nm = String(ent.name || '').toLowerCase();
+      if (!ALL_HOSTILE_NAMES.has(nm)) continue;
+      const d = ent.position.distanceTo(hp);
+      if (d < bestDist) {
+        bestDist = d;
+        bestAttacker = ent;
+      }
+    }
+    if (bestAttacker) {
+      const aname = String(bestAttacker.name || 'hostile').toLowerCase();
+      this.recentAggressors.set(bestAttacker.id, { at: now, victim: isOwner ? 'owner' : 'bot', name: aname });
+      if (this.store?.combatStats) {
+        this.store.combatStats.lastAttacker = aname;
+      }
+    }
   }
 
   _countArrows(bot) {
@@ -585,7 +623,9 @@ export class CombatEngine {
       const dBot = ent.position.distanceTo(pos);
       if (dAnchor > scanRange && dBot > 9) continue;
       if (dBot <= 5.5) nearbyCrowd += 1;
-      threats.push({ ent, tactic, dBot, score: tactic.priority - dBot * 2 });
+      const agg = this.recentAggressors.get(ent.id);
+      const bloodhoundBoost = agg && (now - agg.at <= 8000) ? 35 : 0;
+      threats.push({ ent, tactic, dBot, score: tactic.priority + bloodhoundBoost - dBot * 2 });
     }
 
     if (!threats.length) {

@@ -1,15 +1,19 @@
 /* =====================================================================
-   星雾薄荷 · Atelier Companion HUD v4.0 Client
-   100% Zero-CDN · Articulated CSS3D Slim Rig · Safe Event Delegation
+   晓伊 · Atelier Companion v6.0 Client
+   Zero-CDN · WebGL skinview3d · Real MC 26.2 Pixel Icons · Live 3D POV
    ===================================================================== */
 
 let stateCache = null;
 let itemsZh = {};
 let stageStudioMode = false;
 let currentSkinUrl = '';
+let currentSkinVariant = 'mint_3d';
 let formHydrated = false;
 let fbResults = {};
 let currentInvTab = 'backpack';
+let currentDeckTab = 'inv';
+let currentOpsTab = 'conn';
+let currentActiveTab = 'overview';
 let currentLogFilter = 'ALL';
 let cachedLogLines = [];
 let lastChatSig = '';
@@ -19,16 +23,25 @@ let lastMemSig = '';
 let lastChestSig = '';
 let lastCraftSig = '';
 let lastDiagSig = '';
-let memCollapsed = false;
+let lastLoopSig = '';
 let schCatalogLoaded = false;
-let currentBp = null;       // { source, id, rotation, summary, layer }
-let currentMatDiff = {};    // { itemId: { id, zh, need, have_bot, have_chest, status } }
-let layerMeta = null;       // { cell, ox, oz, bw, bd, cells }
-let hoverCell = null;       // { gx, gz }
-let animRafId = null;
+let currentBp = null;
+let currentMatDiff = {};
+let layerMeta = null;
+let hoverCell = null;
+let layerTimer = null;
 
-const VALID_THEMES = new Set(['mint', 'sakura', 'nebula']);
-const VALID_TABS = new Set(['overview', 'builder', 'brain', 'bot', 'logs']);
+// WebGL skinview3d instance + CSS3D fallback state
+let skinViewer = null;
+let useWebglSkin = false;
+let animRafId = null;
+let povTimer = null;
+let povMode = 'iso';
+let povPaused = false;
+let lastPovSnap = null;
+
+const VALID_THEMES = new Set(['slate', 'sakura', 'nebula', 'mint']);
+const VALID_TABS = new Set(['overview', 'pov', 'builder', 'brain', 'bot', 'logs']);
 
 const MODE_LABELS = {
   follow: '陪玩跟随',
@@ -39,10 +52,10 @@ const MODE_LABELS = {
 };
 
 const POSE_LABELS = {
-  idle: '呼吸待机',
+  idle: '待机呼吸',
   walk: '轻松散步',
   wave: '开心招手',
-  cheer: '元气欢呼',
+  run: '元气疾跑',
   mine: '挥镐挖矿',
 };
 
@@ -58,17 +71,8 @@ const DIM_LABELS = {
 };
 
 const rigState = {
-  rx: -9,
-  ry: -22,
-  dragging: false,
-  lastX: 0,
-  lastY: 0,
-  autoSpin: true,
-  pose: 'idle',
-  poseRevertTimer: null,
-  parts: null, // { head, body, rArm, lArm, rLeg, lLeg }
-  t: 0,
-  lastTs: 0,
+  rx: -8, ry: -22, dragging: false, lastX: 0, lastY: 0,
+  autoSpin: false, pose: 'idle', poseRevertTimer: null, parts: null, t: 0, lastTs: 0,
 };
 
 // ==================== Core Utilities ====================
@@ -95,322 +99,129 @@ function toast(msg, isErr = false) {
 
 async function api(url, opts = {}) {
   const res = await fetch(url, {
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...(opts.headers || {}) },
     ...opts,
   });
   let data = null;
-  try {
-    data = await res.json();
-  } catch {
-    data = {};
-  }
+  try { data = await res.json(); } catch {}
   if (!res.ok) {
-    throw new Error((data && (data.error || data.message)) || `请求失败 (HTTP ${res.status})`);
+    throw new Error((data && (data.error || data.message)) || `HTTP ${res.status}`);
   }
-  return data || {};
+  return data;
+}
+
+function stripMcNs(name) {
+  const s = String(name || '').trim().toLowerCase();
+  return s.startsWith('minecraft:') ? s.slice(10) : s;
 }
 
 function zhItemName(rawName, fallback) {
-  const key = String(rawName || '').replace(/^minecraft:/, '').toLowerCase();
-  return itemsZh[key] || fallback || rawName || '';
+  const key = stripMcNs(rawName);
+  return itemsZh[key] || fallback || key || '物品';
 }
 
 function classifyItem(rawName) {
-  const k = String(rawName || '').replace(/^minecraft:/, '').toLowerCase();
-  if (/(pickaxe|axe|shovel|hoe|sword|bow|crossbow|trident|rod|shears|flint_and_steel|shield)/.test(k)) return 'tool';
-  if (/(helmet|chestplate|leggings|boots|elytra|cap|tunic|pants)/.test(k)) return 'armor';
-  if (/(ore|ingot|raw_|diamond|emerald|gold|iron|copper|coal|lapis|quartz|netherite|amethyst)/.test(k)) return 'ore';
-  if (/(apple|bread|beef|pork|chicken|mutton|salmon|cod|fish|carrot|potato|pie|cookie|stew|melon|berry|kelp|golden_)/.test(k)) return 'food';
-  if (/(redstone|repeater|comparator|observer|piston|hopper|dropper|dispenser|lever|button|torch|lamp|rail|sensor)/.test(k)) return 'redstone';
-  if (/(log|plank|wood|stone|cobble|brick|glass|dirt|sand|gravel|slab|stair|wall|fence|door|wool|concrete|terracotta|leaves|sapling|bed|chest|lantern|furnace|table)/.test(k)) return 'block';
-  return 'misc';
+  const n = stripMcNs(rawName);
+  if (/(diamond|emerald|iron_ingot|gold_ingot|copper_ingot|ore|lapis|coal|netherite|quartz)/.test(n)) return 'cat-ores';
+  if (/(sword|pickaxe|axe|shovel|hoe|helmet|chestplate|leggings|boots|shield|bow|trident|mace|elytra|totem)/.test(n)) return 'cat-gear';
+  if (/(bread|apple|carrot|potato|beef|porkchop|mutton|chicken|salmon|cod|stew|melon|berries|wheat|seed)/.test(n)) return 'cat-food';
+  return '';
 }
 
-function getThemeColors() {
-  const theme = document.documentElement.getAttribute('data-theme') || 'mint';
-  if (theme === 'sakura') {
-    return {
-      canvasBg: '#f1ebf8',
-      grid: 'rgba(100, 74, 138, 0.14)',
-      border: 'rgba(219, 39, 119, 0.35)',
-      ghost: 'rgba(139, 92, 246, 0.15)',
-      cross: 'rgba(219, 39, 119, 0.48)',
-      text: '#6d28d9',
-    };
+function mcIconHtml(rawName, count = null, cls = 'mc-px-icon') {
+  const key = stripMcNs(rawName);
+  const safeKey = /^[a-z0-9_]{1,64}$/.test(key) ? key : '';
+  const zh = zhItemName(key, key);
+  const shortFallback = zh.slice(0, 4);
+  if (!safeKey) {
+    return `<span class="inv-fallback-txt">${esc(shortFallback)}</span>`;
   }
-  if (theme === 'nebula') {
-    return {
-      canvasBg: '#090616',
-      grid: 'rgba(216, 180, 254, 0.10)',
-      border: 'rgba(168, 85, 247, 0.42)',
-      ghost: 'rgba(168, 85, 247, 0.16)',
-      cross: 'rgba(34, 211, 238, 0.55)',
-      text: '#a699c9',
-    };
+  const qtyHtml = (count !== null && count > 1) ? `<span class="inv-qty mono">${esc(count)}</span>` : '';
+  if (safeKey === 'shield') {
+    return `<span class="mc-svg-icon" title="${esc(zh)}">${svgIcon('i-shield', 'ic')}</span>${qtyHtml}`;
   }
-  return {
-    canvasBg: '#060b16',
-    grid: 'rgba(148, 197, 255, 0.085)',
-    border: 'rgba(52, 245, 197, 0.34)',
-    ghost: 'rgba(92, 225, 255, 0.13)',
-    cross: 'rgba(52, 245, 197, 0.52)',
-    text: '#8ea3c0',
-  };
+  return `<img class="${esc(cls)}" src="/api/mc-icon/${esc(safeKey)}.png" alt="${esc(zh)}" data-fallback="${esc(shortFallback)}" loading="lazy" />${qtyHtml}`;
 }
 
-// ==================== 3-Theme Instant Switcher ====================
+function getBlockHexColor(rawName) {
+  const n = stripMcNs(rawName);
+  if (!n || n === 'air') return null;
+  if (n.includes('water')) return '#2b6cb0';
+  if (n.includes('lava') || n.includes('fire')) return '#dd6b20';
+  if (n.includes('grass_block')) return '#5f9e48';
+  if (n.includes('leaves')) return n.includes('cherry') ? '#f3a6c8' : '#3d7a36';
+  if (n.includes('cherry')) return '#e294b4';
+  if (n.includes('sculk') || n.includes('warden')) return '#0f4c5c';
+  if (n.includes('obsidian')) return '#2b1e3e';
+  if (n.includes('deepslate')) return '#4b5262';
+  if (n.includes('stone') || n.includes('cobble') || n.includes('andesite')) return '#828b99';
+  if (n.includes('dirt') || n.includes('mud')) return '#7c5333';
+  if (n.includes('sand')) return '#dfd09c';
+  if (n.includes('log') || n.includes('wood') || n.includes('planks') || n.includes('chest') || n.includes('barrel')) return '#9e7040';
+  if (n.includes('iron') || n.includes('anvil')) return '#c8cdd4';
+  if (n.includes('gold')) return '#f0c419';
+  if (n.includes('diamond')) return '#38bdf8';
+  if (n.includes('redstone') || n.includes('tnt')) return '#dc2626';
+  if (n.includes('emerald')) return '#10b981';
+  if (n.includes('torch') || n.includes('lantern') || n.includes('glow')) return '#fde047';
+  if (n.includes('glass') || n.includes('ice')) return '#93c5fd';
+  if (n.includes('wool') || n.includes('bed')) return '#e2e8f0';
+  if (n.includes('craft') || n.includes('furnace') || n.includes('enchant')) return '#6366f1';
+  return '#7b8794';
+}
+
+function shadeHex(hex, factor) {
+  const num = parseInt(hex.slice(1), 16);
+  const r = Math.min(255, Math.max(0, Math.round(((num >> 16) & 255) * factor)));
+  const g = Math.min(255, Math.max(0, Math.round(((num >> 8) & 255) * factor)));
+  const b = Math.min(255, Math.max(0, Math.round((num & 255) * factor)));
+  return `rgb(${r},${g},${b})`;
+}
+
+// ==================== Theme & Navigation ====================
 
 function setTheme(theme, persist = true) {
-  const t = VALID_THEMES.has(theme) ? theme : 'mint';
-  document.documentElement.setAttribute('data-theme', t);
+  const normalized = theme === 'mint' ? 'slate' : (VALID_THEMES.has(theme) ? theme : 'slate');
+  document.documentElement.setAttribute('data-theme', normalized);
+  document.querySelectorAll('.theme-btn').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.themeSet === normalized);
+  });
   if (persist) {
-    try { localStorage.setItem('mc_agy_theme', t); } catch {}
+    try { localStorage.setItem('mc_agy_theme', normalized); } catch {}
+    api('/api/config', { method: 'POST', body: JSON.stringify({ panel_theme: normalized }) }).catch(() => {});
   }
-  document.querySelectorAll('.theme-btn[data-theme-set]').forEach((b) => {
-    b.classList.toggle('active', b.dataset.themeSet === t);
-  });
-  if (currentBp?.layer) drawLayerCanvas(currentBp.layer);
-  if (stateCache) drawRadar(stateCache.bot?.radar || stateCache.bot_state?.radar, Boolean(stateCache.bot?.inDeepDark), Boolean(stateCache.bot?.connected || stateCache.bot_state?.connected));
-}
-
-// ==================== Articulated CSS3D Minecraft Slim Rig ====================
-
-function sliceUV(img, sx, sy, sw, sh) {
-  const c = document.createElement('canvas');
-  c.width = sw;
-  c.height = sh;
-  const ctx = c.getContext('2d');
-  ctx.imageSmoothingEnabled = false;
-  ctx.drawImage(img, sx, sy, sw, sh, 0, 0, sw, sh);
-  return c.toDataURL('image/png');
-}
-
-function makeCube(img, w, h, d, tx, ty, cx, cy, cz, scale = 1, isOverlay = false, px = 4.65) {
-  const W = w * px * scale;
-  const H = h * px * scale;
-  const D = d * px * scale;
-  const box = document.createElement('div');
-  box.className = 'mc-box';
-  box.style.transform = `translate3d(${cx * px - W / 2}px, ${cy * px - H / 2}px, ${cz * px}px)`;
-
-  const faces = [
-    { fw: W, fh: H, uv: [tx + d, ty + d, w, h], tf: `translateZ(${D / 2}px)` },
-    { fw: W, fh: H, uv: [tx + d + w + d, ty + d, w, h], tf: `rotateY(180deg) translateZ(${D / 2}px)` },
-    { fw: D, fh: H, uv: [tx, ty + d, d, h], tf: `rotateY(-90deg) translateZ(${W / 2}px)` },
-    { fw: D, fh: H, uv: [tx + d + w, ty + d, d, h], tf: `rotateY(90deg) translateZ(${W / 2}px)` },
-    { fw: W, fh: D, uv: [tx + d, ty, w, d], tf: `rotateX(90deg) translateZ(${H / 2}px)` },
-    { fw: W, fh: D, uv: [tx + d + w, ty, w, d], tf: `rotateX(-90deg) translateZ(${H / 2}px)` },
-  ];
-
-  for (const f of faces) {
-    const el = document.createElement('div');
-    el.className = 'mc-face' + (isOverlay ? ' overlay' : '');
-    el.style.width = `${f.fw}px`;
-    el.style.height = `${f.fh}px`;
-    el.style.left = `${(W - f.fw) / 2}px`;
-    el.style.top = `${(H - f.fh) / 2}px`;
-    el.style.transform = f.tf;
-    el.style.backgroundImage = `url(${sliceUV(img, f.uv[0], f.uv[1], f.uv[2], f.uv[3])})`;
-    box.appendChild(el);
-  }
-  return box;
-}
-
-function makePart(px, pivotX, pivotY, pivotZ) {
-  const part = document.createElement('div');
-  part.className = 'mc-part';
-  part.dataset.px = String(pivotX * px);
-  part.dataset.py = String(pivotY * px);
-  part.dataset.pz = String(pivotZ * px);
-  part.style.transform = `translate3d(${pivotX * px}px, ${pivotY * px}px, ${pivotZ * px}px)`;
-  return part;
-}
-
-function setPartRot(part, rx = 0, ry = 0, rz = 0, dy = 0) {
-  if (!part) return;
-  const px = Number(part.dataset.px || 0);
-  const py = Number(part.dataset.py || 0) + dy;
-  const pz = Number(part.dataset.pz || 0);
-  part.style.transform = `translate3d(${px}px, ${py}px, ${pz}px) rotateX(${rx}deg) rotateY(${ry}deg) rotateZ(${rz}deg)`;
-}
-
-function render3DSkin(variant) {
-  const skinUrl = variant === 'starry_3d' ? '/api/assets/xiaoyi_starry_slim.png' : '/api/assets/xiaoyi_slim.png';
-  const prevUrl = variant === 'starry_3d' ? '/api/assets/xiaoyi_starry_preview.png' : '/api/assets/xiaoyi_preview.png';
-  const studioImg = document.getElementById('studio-img');
-  if (studioImg && studioImg.getAttribute('src') !== prevUrl) studioImg.src = prevUrl;
-  if (currentSkinUrl === skinUrl) return;
-  currentSkinUrl = skinUrl;
-
-  const img = new Image();
-  img.crossOrigin = 'anonymous';
-  img.onload = () => {
-    const rig = document.getElementById('mc-rig');
-    if (!rig) return;
-    const px = 4.25;
-    rig.innerHTML = '';
-
-    // Head pivoted at neck bottom (0, -6.5, 0)
-    const head = makePart(px, 0, -6.5, 0);
-    head.appendChild(makeCube(img, 8, 8, 8, 0, 0, 0, -4, 0, 1.0, false, px));
-    head.appendChild(makeCube(img, 8, 8, 8, 32, 0, 0, -4, 0, 1.08, true, px));
-
-    // Torso centered slightly above pedestal
-    const body = makePart(px, 0, -6.5, 0);
-    body.appendChild(makeCube(img, 8, 12, 4, 16, 16, 0, 6, 0, 1.0, false, px));
-    body.appendChild(makeCube(img, 8, 12, 4, 16, 32, 0, 6, 0, 1.05, true, px));
-
-    // Slim Right Arm pivoted at shoulder (-5.5, -5.0, 0)
-    const rArm = makePart(px, -5.5, -5.0, 0);
-    rArm.appendChild(makeCube(img, 3, 12, 4, 40, 16, 0, 4.5, 0, 1.0, false, px));
-
-    // Slim Left Arm pivoted at shoulder (5.5, -5.0, 0)
-    const lArm = makePart(px, 5.5, -5.0, 0);
-    lArm.appendChild(makeCube(img, 3, 12, 4, 32, 48, 0, 4.5, 0, 1.0, false, px));
-
-    // Right & Left Legs pivoted at hip (y = 5.5)
-    const rLeg = makePart(px, -2, 5.5, 0);
-    rLeg.appendChild(makeCube(img, 4, 12, 4, 0, 16, 0, 6, 0, 1.0, false, px));
-
-    const lLeg = makePart(px, 2, 5.5, 0);
-    lLeg.appendChild(makeCube(img, 4, 12, 4, 16, 48, 0, 6, 0, 1.0, false, px));
-
-    rig.append(head, body, rArm, lArm, rLeg, lLeg);
-    rigState.parts = { head, body, rArm, lArm, rLeg, lLeg };
-    applyPoseFrame(rigState.t);
-  };
-  img.src = skinUrl;
-}
-
-function applyPoseFrame(t) {
-  const p = rigState.parts;
-  const rig = document.getElementById('mc-rig');
-  if (!rig) return;
-
-  let bob = Math.sin(t * 2.0) * 1.8 - 6;
-  if (p) {
-    const pose = rigState.pose;
-    if (pose === 'idle') {
-      const sway = Math.sin(t * 1.6);
-      setPartRot(p.head, Math.sin(t * 1.1) * 3, Math.sin(t * 0.7) * 5, 0);
-      setPartRot(p.rArm, sway * 3.5, 0, 4 + Math.abs(sway) * 2.5);
-      setPartRot(p.lArm, -sway * 3.5, 0, -4 - Math.abs(sway) * 2.5);
-      setPartRot(p.rLeg, 0, 0, 0);
-      setPartRot(p.lLeg, 0, 0, 0);
-    } else if (pose === 'walk') {
-      const w = Math.sin(t * 5.2);
-      bob = Math.abs(Math.cos(t * 5.2)) * -3.5 - 5;
-      setPartRot(p.head, 0, Math.sin(t * 2.6) * 4, 0);
-      setPartRot(p.rArm, w * 32, 0, 3);
-      setPartRot(p.lArm, -w * 32, 0, -3);
-      setPartRot(p.rLeg, -w * 34, 0, 0);
-      setPartRot(p.lLeg, w * 34, 0, 0);
-    } else if (pose === 'wave') {
-      const wv = Math.sin(t * 7.5);
-      setPartRot(p.head, -3, -8, Math.sin(t * 3.0) * 4);
-      setPartRot(p.rArm, 0, 0, 142 + wv * 18);
-      setPartRot(p.lArm, 4, 0, -6);
-      setPartRot(p.rLeg, 0, 0, 0);
-      setPartRot(p.lLeg, 0, 0, 0);
-    } else if (pose === 'cheer') {
-      const hop = Math.abs(Math.sin(t * 5.6));
-      bob = -hop * 10 - 5;
-      setPartRot(p.head, -6 + hop * 4, Math.sin(t * 2.8) * 6, 0);
-      setPartRot(p.rArm, 0, 0, 152 + Math.sin(t * 6.5) * 12);
-      setPartRot(p.lArm, 0, 0, -152 - Math.sin(t * 6.5) * 12);
-      setPartRot(p.rLeg, -hop * 12, 0, 5);
-      setPartRot(p.lLeg, hop * 12, 0, -5);
-    } else if (pose === 'mine') {
-      const swing = (Math.sin(t * 7.8) + 1) * 0.5;
-      setPartRot(p.head, 8 + swing * 5, -6, 0);
-      setPartRot(p.rArm, 42 + swing * 66, -12, 8);
-      setPartRot(p.lArm, 18 - swing * 12, 0, -8);
-      setPartRot(p.rLeg, 10, 0, 0);
-      setPartRot(p.lLeg, -10, 0, 0);
-    }
-  }
-  rig.style.transform = `translateY(${bob}px) rotateX(${rigState.rx}deg) rotateY(${rigState.ry}deg)`;
-}
-
-function setStagePose(pose, autoRevertMs = 0) {
-  rigState.pose = POSE_LABELS[pose] ? pose : 'idle';
-  clearTimeout(rigState.poseRevertTimer);
-  document.querySelectorAll('.pose-btn[data-pose]').forEach((b) => {
-    b.classList.toggle('active', b.dataset.pose === rigState.pose);
-  });
-  const mp = document.getElementById('stage-mood-pill');
-  if (mp) mp.textContent = POSE_LABELS[rigState.pose] || '呼吸待机';
-  applyPoseFrame(rigState.t);
-  if (autoRevertMs > 0 && rigState.pose !== 'idle') {
-    rigState.poseRevertTimer = setTimeout(() => setStagePose('idle'), autoRevertMs);
+  if (stateCache?.bot?.radar) {
+    drawRadar(stateCache.bot.radar, Boolean(stateCache.bot.inDeepDark), Boolean(stateCache.bot.connected));
   }
 }
-
-function toggleAutoSpin() {
-  rigState.autoSpin = !rigState.autoSpin;
-  const btn = document.getElementById('btn-autospin');
-  if (btn) btn.classList.toggle('active', rigState.autoSpin);
-}
-
-function toggleStageMode() {
-  stageStudioMode = !stageStudioMode;
-  document.getElementById('mc-stage').classList.toggle('hidden', stageStudioMode);
-  document.getElementById('studio-img').classList.toggle('hidden', !stageStudioMode);
-  document.getElementById('stage-hint').classList.toggle('hidden', stageStudioMode);
-  document.querySelector('.stage-pedestal').classList.toggle('hidden', stageStudioMode);
-  document.getElementById('btn-stage-mode').textContent = stageStudioMode ? '切回 360°' : '影棚四视图';
-}
-
-function initStageDrag() {
-  const vp = document.getElementById('stage-viewport');
-  if (!vp) return;
-  const endDrag = () => { rigState.dragging = false; };
-  vp.addEventListener('pointerdown', (e) => {
-    if (stageStudioMode) return;
-    rigState.dragging = true;
-    rigState.autoSpin = false;
-    document.getElementById('btn-autospin')?.classList.remove('active');
-    rigState.lastX = e.clientX;
-    rigState.lastY = e.clientY;
-    try { vp.setPointerCapture(e.pointerId); } catch {}
-  });
-  vp.addEventListener('pointermove', (e) => {
-    if (!rigState.dragging) return;
-    rigState.ry += (e.clientX - rigState.lastX) * 0.72;
-    rigState.rx = Math.max(-42, Math.min(34, rigState.rx - (e.clientY - rigState.lastY) * 0.45));
-    rigState.lastX = e.clientX;
-    rigState.lastY = e.clientY;
-    applyPoseFrame(rigState.t);
-  });
-  vp.addEventListener('pointerup', endDrag);
-  vp.addEventListener('pointercancel', endDrag);
-  vp.addEventListener('lostpointercapture', endDrag);
-
-  function tick(ts) {
-    if (!document.hidden && !stageStudioMode) {
-      const dt = rigState.lastTs ? Math.min(0.08, (ts - rigState.lastTs) / 1000) : 0.016;
-      rigState.lastTs = ts;
-      if (!rigState.dragging) {
-        rigState.t += dt;
-        if (rigState.autoSpin) rigState.ry += dt * 16;
-        applyPoseFrame(rigState.t);
-      }
-    } else {
-      rigState.lastTs = ts;
-    }
-    animRafId = requestAnimationFrame(tick);
-  }
-  animRafId = requestAnimationFrame(tick);
-}
-
-// ==================== Navigation ====================
 
 function switchTab(name) {
-  const tab = VALID_TABS.has(name) ? name : 'overview';
-  document.querySelectorAll('.tab-btn').forEach((b) => b.classList.toggle('active', b.dataset.tab === tab));
-  document.querySelectorAll('.tab-pane').forEach((p) => p.classList.toggle('active', p.id === `tab-${tab}`));
-  if (tab === 'logs') loadLogs();
-  if (tab === 'builder') loadSchematics(false);
+  if (name === 'logs') {
+    switchTab('bot');
+    switchOpsTab('logs');
+    return;
+  }
+  const target = VALID_TABS.has(name) ? name : 'overview';
+  currentActiveTab = target;
+  document.querySelectorAll('.tab-btn').forEach((b) => b.classList.toggle('active', b.dataset.tab === target));
+  document.querySelectorAll('.tab-pane').forEach((p) => p.classList.toggle('active', p.id === `tab-${target}`));
+
+  if (target === 'builder') loadSchematics(false);
+  if (target === 'pov') {
+    startPovPolling();
+  } else {
+    stopPovPolling();
+  }
+  if (target === 'bot' && currentOpsTab === 'logs') loadLogs();
+}
+
+function switchDeckTab(deck) {
+  currentDeckTab = deck;
+  document.querySelectorAll('.deck-tab').forEach((b) => b.classList.toggle('active', b.dataset.deck === deck));
+  document.querySelectorAll('.deck-pane').forEach((p) => p.classList.toggle('active', p.id === `deck-${deck}`));
+  if (deck === 'radar' && stateCache?.bot) {
+    drawRadar(stateCache.bot.radar, Boolean(stateCache.bot.inDeepDark), Boolean(stateCache.bot.connected));
+  }
 }
 
 function switchInvTab(tab) {
@@ -421,618 +232,843 @@ function switchInvTab(tab) {
   document.getElementById('inv-pane-craft').classList.toggle('hidden', tab !== 'craft');
 }
 
+function switchOpsTab(ops) {
+  currentOpsTab = ops;
+  document.querySelectorAll('.subtab-btn').forEach((b) => b.classList.toggle('active', b.dataset.ops === ops));
+  document.querySelectorAll('.ops-pane').forEach((p) => p.classList.toggle('active', p.id === `ops-${ops}`));
+  if (ops === 'logs') loadLogs();
+}
+
 function toggleWpForm() {
-  const el = document.getElementById('wp-add-form');
-  if (!el) return;
-  const open = el.classList.toggle('hidden') === false;
-  if (open && stateCache?.bot?.pos) {
-    const pos = stateCache.bot.pos;
-    if (!document.getElementById('wp-x').value) document.getElementById('wp-x').value = String(Math.round(pos.x));
-    if (!document.getElementById('wp-y').value) document.getElementById('wp-y').value = String(Math.round(pos.y));
-    if (!document.getElementById('wp-z').value) document.getElementById('wp-z').value = String(Math.round(pos.z));
+  document.getElementById('wp-add-form').classList.toggle('hidden');
+}
+
+// ==================== WebGL skinview3d + CSS3D Fallback ====================
+
+function skinUrlForVariant(variant) {
+  return variant === 'starry_3d' ? '/api/assets/xiaoyi_starry_slim.png' : '/api/assets/xiaoyi_slim.png';
+}
+
+function previewUrlForVariant(variant) {
+  return variant === 'starry_3d' ? '/api/assets/xiaoyi_starry_preview.png' : '/api/assets/xiaoyi_preview.png';
+}
+
+function applySkinViewerAnimation(pose) {
+  if (!skinViewer || !window.skinview3d) return;
+  const S = window.skinview3d;
+  try {
+    if (pose === 'walk' && S.WalkingAnimation) {
+      skinViewer.animation = new S.WalkingAnimation();
+      skinViewer.animation.speed = 0.85;
+    } else if (pose === 'run' && S.RunningAnimation) {
+      skinViewer.animation = new S.RunningAnimation();
+      skinViewer.animation.speed = 0.9;
+    } else if (pose === 'wave' && S.WaveAnimation) {
+      skinViewer.animation = new S.WaveAnimation();
+    } else if (pose === 'mine' && S.WalkingAnimation) {
+      skinViewer.animation = new S.WalkingAnimation();
+      skinViewer.animation.speed = 1.65;
+    } else if (S.IdleAnimation) {
+      skinViewer.animation = new S.IdleAnimation();
+    }
+  } catch {}
+}
+
+function initWebglSkinViewer(variant) {
+  const canvas = document.getElementById('skin3d-canvas');
+  const cssStage = document.getElementById('mc-stage');
+  const pill = document.getElementById('stage-engine-pill');
+  if (!canvas || !window.skinview3d || typeof window.skinview3d.SkinViewer !== 'function') {
+    return false;
+  }
+  try {
+    if (!skinViewer) {
+      skinViewer = new window.skinview3d.SkinViewer({
+        canvas,
+        width: 268,
+        height: 194,
+        skin: skinUrlForVariant(variant),
+        model: variant === 'vanilla_2d' ? 'default' : 'slim',
+      });
+      skinViewer.fov = 38;
+      skinViewer.zoom = 0.78;
+      skinViewer.autoRotate = rigState.autoSpin;
+      skinViewer.autoRotateSpeed = 0.35;
+      skinViewer.controls.enableZoom = false;
+      skinViewer.controls.enablePan = false;
+      // Frame front 3/4 hero view with full head-to-feet breathing margin
+      if (skinViewer.camera?.position) {
+        skinViewer.camera.position.set(-14, 6, 46);
+        skinViewer.camera.lookAt(0, 0, 0);
+      }
+      if (skinViewer.globalLight) skinViewer.globalLight.intensity = 2.6;
+      if (skinViewer.cameraLight) skinViewer.cameraLight.intensity = 0.9;
+      applySkinViewerAnimation(rigState.pose);
+    } else {
+      skinViewer.loadSkin(skinUrlForVariant(variant), {
+        model: variant === 'vanilla_2d' ? 'default' : 'slim',
+      });
+    }
+    canvas.classList.remove('hidden');
+    cssStage.classList.add('hidden');
+    if (pill) pill.textContent = 'WebGL 3D';
+    useWebglSkin = true;
+    return true;
+  } catch {
+    useWebglSkin = false;
+    canvas.classList.add('hidden');
+    cssStage.classList.remove('hidden');
+    if (pill) pill.textContent = 'CSS 3D';
+    return false;
   }
 }
 
-function toggleMemoryCollapse() {
-  memCollapsed = !memCollapsed;
-  document.getElementById('memory-body').classList.toggle('hidden', memCollapsed);
-  const btn = document.getElementById('btn-mem-toggle');
-  if (btn) btn.style.transform = memCollapsed ? 'rotate(-90deg)' : '';
+// Minimal CSS3D fallback (only used if WebGL context cannot be created)
+function sliceUV(img, sx, sy, sw, sh) {
+  const c = document.createElement('canvas');
+  c.width = sw; c.height = sh;
+  const ctx = c.getContext('2d');
+  ctx.imageSmoothingEnabled = false;
+  ctx.drawImage(img, sx, sy, sw, sh, 0, 0, sw, sh);
+  return c.toDataURL();
 }
 
-// ==================== Form Hydration & Fallback API Cards ====================
+function makeFallbackCube(img, w, h, d, tx, ty, cx, cy, cz, px = 4.6) {
+  const box = document.createElement('div');
+  box.className = 'mc-cube';
+  const W = w * px, H = h * px, D = d * px;
+  box.style.width = `${W}px`; box.style.height = `${H}px`;
+  box.style.left = `${cx * px - W / 2}px`; box.style.top = `${cy * px - H / 2}px`;
+  box.style.transform = `translateZ(${cz * px}px)`;
+  const faces = [
+    [W, H, `translateZ(${D / 2}px)`, tx + d, ty + d, w, h],
+    [W, H, `rotateY(180deg) translateZ(${D / 2}px)`, tx + d + w + d, ty + d, w, h],
+    [D, H, `rotateY(90deg) translateZ(${W / 2}px)`, tx + d + w, ty + d, d, h],
+    [D, H, `rotateY(-90deg) translateZ(${W / 2}px)`, tx, ty + d, d, h],
+    [W, D, `rotateX(90deg) translateZ(${H / 2}px)`, tx + d, ty, w, d],
+    [W, D, `rotateX(-90deg) translateZ(${H / 2}px)`, tx + d + w, ty, w, d],
+  ];
+  for (const [fw, fh, tf, sx, sy, sw, sh] of faces) {
+    const f = document.createElement('div');
+    f.className = 'mc-face';
+    f.style.width = `${fw}px`; f.style.height = `${fh}px`;
+    f.style.left = `${(W - fw) / 2}px`; f.style.top = `${(H - fh) / 2}px`;
+    f.style.backgroundImage = `url(${sliceUV(img, sx, sy, sw, sh)})`;
+    f.style.backgroundSize = '100% 100%';
+    f.style.transform = tf;
+    box.appendChild(f);
+  }
+  return box;
+}
 
-function renderFallbackList(cfg) {
-  const container = document.getElementById('fallback-list');
-  if (!container) return;
-  const providers = cfg.fallback_providers || {};
-  const order = cfg.fallback_order || Object.keys(providers);
-  container.innerHTML = order.map((k) => {
-    const p = providers[k] || {};
-    const res = fbResults[k];
-    let latHtml = p.has_key
-      ? '<span class="fb-latency">已配置密钥</span>'
-      : '<span class="fb-latency muted">未填密钥</span>';
-    if (res) {
-      latHtml = res.ok
-        ? `<span class="fb-latency mono">${esc(res.latency_ms)}ms · 可用</span>`
-        : `<span class="fb-latency err">${esc(res.error || '测速失败')}</span>`;
+function renderFallbackCss3D(variant) {
+  const rig = document.getElementById('mc-rig');
+  if (!rig) return;
+  const img = new Image();
+  img.crossOrigin = 'anonymous';
+  img.onload = () => {
+    rig.replaceChildren();
+    rig.appendChild(makeFallbackCube(img, 8, 8, 8, 0, 0, 0, -10, 0));
+    rig.appendChild(makeFallbackCube(img, 8, 12, 4, 16, 16, 0, 0, 0));
+    rig.appendChild(makeFallbackCube(img, 3, 12, 4, 40, 16, -5.5, 0, 0));
+    rig.appendChild(makeFallbackCube(img, 3, 12, 4, 32, 48, 5.5, 0, 0));
+    rig.appendChild(makeFallbackCube(img, 4, 12, 4, 0, 16, -2, 12, 0));
+    rig.appendChild(makeFallbackCube(img, 4, 12, 4, 16, 48, 2, 12, 0));
+    rig.style.transform = `rotateX(${rigState.rx}deg) rotateY(${rigState.ry}deg)`;
+  };
+  img.src = skinUrlForVariant(variant);
+}
+
+function render3DSkin(variant) {
+  currentSkinVariant = variant || 'mint_3d';
+  const skinUrl = skinUrlForVariant(currentSkinVariant);
+  document.getElementById('studio-img').src = previewUrlForVariant(currentSkinVariant);
+  document.querySelectorAll('.skin-switch-row .seg-btn').forEach((b) => {
+    b.classList.toggle('active', b.dataset.skin === currentSkinVariant);
+  });
+  const lbl = document.getElementById('stage-variant-label');
+  if (lbl) lbl.textContent = currentSkinVariant === 'starry_3d' ? '3D 星空裙' : (currentSkinVariant === 'vanilla_2d' ? '原版 2D' : '3D 薄荷少女');
+
+  if (skinUrl === currentSkinUrl && (useWebglSkin || rigState.parts)) return;
+  currentSkinUrl = skinUrl;
+  if (!initWebglSkinViewer(currentSkinVariant)) {
+    renderFallbackCss3D(currentSkinVariant);
+  }
+}
+
+function setStagePose(pose, autoRevertMs = 0) {
+  rigState.pose = pose;
+  document.querySelectorAll('.pose-btn').forEach((b) => b.classList.toggle('active', b.dataset.pose === pose));
+  const pill = document.getElementById('stage-mood-pill');
+  if (pill) pill.textContent = POSE_LABELS[pose] || '待机呼吸';
+  if (useWebglSkin) applySkinViewerAnimation(pose);
+  clearTimeout(rigState.poseRevertTimer);
+  if (autoRevertMs > 0) {
+    rigState.poseRevertTimer = setTimeout(() => setStagePose('idle'), autoRevertMs);
+  }
+}
+
+function toggleAutoSpin() {
+  rigState.autoSpin = !rigState.autoSpin;
+  document.getElementById('btn-autospin')?.classList.toggle('active', rigState.autoSpin);
+  if (skinViewer) skinViewer.autoRotate = rigState.autoSpin;
+}
+
+function toggleStageMode() {
+  stageStudioMode = !stageStudioMode;
+  document.getElementById('skin3d-canvas')?.classList.toggle('hidden', stageStudioMode || !useWebglSkin);
+  document.getElementById('mc-stage')?.classList.toggle('hidden', stageStudioMode || useWebglSkin);
+  document.getElementById('studio-img')?.classList.toggle('hidden', !stageStudioMode);
+  document.getElementById('btn-stage-mode').textContent = stageStudioMode ? '3D 舞台' : '四视图';
+}
+
+function initStageDrag() {
+  const vp = document.getElementById('stage-viewport');
+  if (!vp) return;
+  vp.addEventListener('pointerdown', (e) => {
+    if (useWebglSkin || stageStudioMode) return;
+    rigState.dragging = true;
+    rigState.lastX = e.clientX;
+    rigState.lastY = e.clientY;
+  });
+  window.addEventListener('pointermove', (e) => {
+    if (!rigState.dragging || useWebglSkin) return;
+    rigState.ry += (e.clientX - rigState.lastX) * 0.65;
+    rigState.rx = Math.max(-45, Math.min(35, rigState.rx - (e.clientY - rigState.lastY) * 0.45));
+    rigState.lastX = e.clientX; rigState.lastY = e.clientY;
+    const rig = document.getElementById('mc-rig');
+    if (rig) rig.style.transform = `rotateX(${rigState.rx}deg) rotateY(${rigState.ry}deg)`;
+  });
+  window.addEventListener('pointerup', () => { rigState.dragging = false; });
+
+  if (!animRafId) {
+    const loop = () => {
+      if (!useWebglSkin && rigState.autoSpin && !rigState.dragging && !stageStudioMode) {
+        rigState.ry += 0.35;
+        const rig = document.getElementById('mc-rig');
+        if (rig) rig.style.transform = `rotateX(${rigState.rx}deg) rotateY(${rigState.ry}deg)`;
+      }
+      animRafId = requestAnimationFrame(loop);
+    };
+    animRafId = requestAnimationFrame(loop);
+  }
+}
+
+// ==================== Live 3D Voxel POV Renderer ====================
+
+function setPovMode(mode) {
+  povMode = mode === 'fp' ? 'fp' : 'iso';
+  document.querySelectorAll('[data-povmode]').forEach((b) => b.classList.toggle('active', b.dataset.povmode === povMode));
+  if (lastPovSnap) renderPovCanvas(lastPovSnap);
+}
+
+function togglePovPause() {
+  povPaused = !povPaused;
+  document.getElementById('btn-pov-pause').textContent = povPaused ? '恢复画面' : '暂停画面';
+}
+
+function startPovPolling() {
+  stopPovPolling();
+  pollPovOnce();
+  povTimer = setInterval(pollPovOnce, 700);
+}
+
+function stopPovPolling() {
+  if (povTimer) { clearInterval(povTimer); povTimer = null; }
+}
+
+async function pollPovOnce() {
+  if (povPaused || currentActiveTab !== 'pov') return;
+  try {
+    const out = await api('/api/bot/pov');
+    const emptyEl = document.getElementById('pov-empty');
+    const pill = document.getElementById('pov-stats-pill');
+    if (!out || !out.ok || !out.pov) {
+      emptyEl?.classList.remove('hidden');
+      if (pill) pill.textContent = out?.connected ? '等待帧' : '离线';
+      return;
     }
-    return `
-      <div class="fb-row" data-fb="${esc(k)}">
-        <div class="fb-left">
-          <label class="toggle-switch compact sm">
-            <input type="checkbox" class="fb-en" ${p.enabled ? 'checked' : ''} />
-            <span class="toggle-track"><span class="toggle-thumb"></span></span>
-            <span class="toggle-text">${esc(p.label || k)}</span>
-          </label>
-          ${latHtml}
-        </div>
-        <input type="text" class="fb-url" value="${esc(p.base_url || '')}" placeholder="Base URL（留空用默认）" />
-        <input type="text" class="fb-model" value="${esc(p.model || '')}" placeholder="模型名称" />
-        <input type="password" class="fb-key" value="" placeholder="${p.has_key ? '已保存 (' + esc(p.api_key_masked || '***') + ')' : 'API Key（留空不变）'}" />
-        <button class="btn sm fb-test-btn" type="button" data-fb-test="${esc(k)}">测速</button>
-      </div>
-    `;
-  }).join('') || '<div class="empty-tip">暂无备用提供商配置。</div>';
+    emptyEl?.classList.add('hidden');
+    lastPovSnap = out.pov;
+    if (pill) pill.textContent = `${(out.pov.blocks || []).length} 方块 · ${(out.pov.entities || []).length} 实体`;
+    renderPovCanvas(out.pov);
+  } catch {}
 }
+
+function renderPovCanvas(pov) {
+  const canvas = document.getElementById('pov-canvas');
+  if (!canvas) return;
+  const ctx = canvas.getContext('2d');
+  const W = canvas.width, H = canvas.height;
+
+  // Sky / dimension gradient
+  const dim = String(pov.dimension || 'overworld');
+  const isNether = dim.includes('nether');
+  const isEnd = dim.includes('end');
+  const sky = ctx.createLinearGradient(0, 0, 0, H);
+  if (isNether) { sky.addColorStop(0, '#2a0f12'); sky.addColorStop(1, '#4a1b18'); }
+  else if (isEnd) { sky.addColorStop(0, '#0c0b18'); sky.addColorStop(1, '#1e1930'); }
+  else if (pov.inDeepDark) { sky.addColorStop(0, '#040b12'); sky.addColorStop(1, '#09222c'); }
+  else {
+    const tod = Number(pov.timeOfDay ?? 6000);
+    const night = tod >= 12541 && tod <= 23458;
+    sky.addColorStop(0, night ? '#0c1224' : '#1b3554');
+    sky.addColorStop(1, night ? '#1b2640' : '#2f5878');
+  }
+  ctx.fillStyle = sky;
+  ctx.fillRect(0, 0, W, H);
+
+  const blocks = Array.isArray(pov.blocks) ? pov.blocks : [];
+  const entities = Array.isArray(pov.entities) ? pov.entities : [];
+
+  if (povMode === 'iso') {
+    const tileW = 34, tileH = 17, blockH = 21;
+    const cx = W / 2, cy = H * 0.56;
+    const list = blocks.map((b) => ({ dx: b[0], dy: b[1], dz: b[2], name: b[3], depth: b[0] + b[2] + b[1] * 0.01 }));
+    list.sort((a, b) => a.depth - b.depth || a.dy - b.dy);
+
+    for (const blk of list) {
+      const col = getBlockHexColor(blk.name);
+      if (!col) continue;
+      const sx = cx + (blk.dx - blk.dz) * (tileW / 2);
+      const sy = cy + (blk.dx + blk.dz) * (tileH / 2) - blk.dy * blockH;
+      // Top
+      ctx.fillStyle = shadeHex(col, 1.12);
+      ctx.beginPath();
+      ctx.moveTo(sx, sy - tileH / 2);
+      ctx.lineTo(sx + tileW / 2, sy);
+      ctx.lineTo(sx, sy + tileH / 2);
+      ctx.lineTo(sx - tileW / 2, sy);
+      ctx.closePath(); ctx.fill();
+      // Left face
+      ctx.fillStyle = shadeHex(col, 0.78);
+      ctx.beginPath();
+      ctx.moveTo(sx - tileW / 2, sy);
+      ctx.lineTo(sx, sy + tileH / 2);
+      ctx.lineTo(sx, sy + tileH / 2 + blockH);
+      ctx.lineTo(sx - tileW / 2, sy + blockH);
+      ctx.closePath(); ctx.fill();
+      // Right face
+      ctx.fillStyle = shadeHex(col, 0.60);
+      ctx.beginPath();
+      ctx.moveTo(sx + tileW / 2, sy);
+      ctx.lineTo(sx, sy + tileH / 2);
+      ctx.lineTo(sx, sy + tileH / 2 + blockH);
+      ctx.lineTo(sx + tileW / 2, sy + blockH);
+      ctx.closePath(); ctx.fill();
+    }
+
+    // Draw bot marker at origin
+    ctx.fillStyle = '#1bd96a';
+    ctx.beginPath(); ctx.arc(cx, cy - 12, 8, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 2; ctx.stroke();
+
+    // Entities with crisp translucent pill backing for labels
+    for (const e of entities) {
+      const sx = cx + (e.dx - e.dz) * (tileW / 2);
+      const sy = cy + (e.dx + e.dz) * (tileH / 2) - e.dy * blockH - 12;
+      const eCol = e.kind === 'owner' ? '#38bdf8' : e.kind === 'hostile' ? '#f87171' : e.kind === 'warden' ? '#c084fc' : e.kind === 'villager' ? '#34d399' : '#fbbf24';
+      ctx.fillStyle = eCol;
+      ctx.beginPath(); ctx.arc(sx, sy, 5.5, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = 'rgba(10,13,20,0.75)'; ctx.lineWidth = 1.5; ctx.stroke();
+      const lbl = String(e.name || e.kind).slice(0, 10);
+      ctx.font = 'bold 11px "Segoe UI", sans-serif';
+      const tw = ctx.measureText(lbl).width + 10;
+      ctx.fillStyle = 'rgba(10,13,20,0.72)';
+      ctx.fillRect(sx - tw / 2, sy - 24, tw, 15);
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#f8fafc';
+      ctx.fillText(lbl, sx, sy - 13);
+    }
+  } else {
+    // First-person perspective projection using bot yaw/pitch
+    const yaw = Number(pov.yaw || 0);
+    const cosY = Math.cos(yaw), sinY = Math.sin(yaw);
+    const fov = 420;
+    const cx = W / 2, cy = H / 2 + 24;
+    const proj = (dx, dy, dz) => {
+      const rx = dx * cosY - dz * sinY;
+      const rz = -dx * sinY - dz * cosY; // MC yaw=0 faces -Z
+      if (rz <= 0.35) return null;
+      const scale = fov / rz;
+      return { x: cx + rx * scale, y: cy - (dy - 1.45) * scale, z: rz, s: scale };
+    };
+    const items = [];
+    for (const b of blocks) {
+      const p = proj(b[0], b[1], b[2]);
+      if (!p) continue;
+      items.push({ kind: 'blk', ...p, name: b[3] });
+    }
+    for (const e of entities) {
+      const p = proj(e.dx, e.dy + 0.9, e.dz);
+      if (!p) continue;
+      items.push({ kind: 'ent', ...p, ent: e });
+    }
+    items.sort((a, b) => b.z - a.z);
+    for (const it of items) {
+      if (it.kind === 'blk') {
+        const col = getBlockHexColor(it.name);
+        if (!col) continue;
+        const sz = Math.min(180, Math.max(4, it.s * 0.98));
+        const fog = Math.max(0.35, Math.min(1.05, 1.08 - it.z * 0.055));
+        ctx.fillStyle = shadeHex(col, fog);
+        ctx.fillRect(it.x - sz / 2, it.y - sz / 2, sz, sz);
+        ctx.strokeStyle = 'rgba(0,0,0,0.18)';
+        ctx.strokeRect(it.x - sz / 2, it.y - sz / 2, sz, sz);
+      } else {
+        const e = it.ent;
+        const sz = Math.min(80, Math.max(8, it.s * 0.55));
+        const eCol = e.kind === 'owner' ? '#38bdf8' : e.kind === 'hostile' ? '#f87171' : e.kind === 'warden' ? '#c084fc' : e.kind === 'villager' ? '#34d399' : '#fbbf24';
+        ctx.fillStyle = eCol;
+        ctx.beginPath(); ctx.arc(it.x, it.y, sz / 2, 0, Math.PI * 2); ctx.fill();
+        ctx.font = 'bold 12px "Segoe UI", sans-serif';
+        ctx.textAlign = 'center'; ctx.fillStyle = '#fff';
+        ctx.fillText(`${e.name} ${e.dist}m`, it.x, it.y - sz / 2 - 5);
+      }
+    }
+    // Crosshair
+    ctx.strokeStyle = 'rgba(255,255,255,0.55)';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.moveTo(W / 2 - 8, H / 2); ctx.lineTo(W / 2 + 8, H / 2); ctx.moveTo(W / 2, H / 2 - 8); ctx.lineTo(W / 2, H / 2 + 8); ctx.stroke();
+  }
+
+  // Subtle corner HUD overlay
+  ctx.fillStyle = 'rgba(0,0,0,0.45)';
+  ctx.fillRect(14, 14, 210, 44);
+  ctx.fillStyle = '#f8fafc';
+  ctx.font = '12px Consolas, monospace';
+  ctx.textAlign = 'left';
+  ctx.fillText(`POS ${pov.pos?.x ?? 0}, ${pov.pos?.y ?? 0}, ${pov.pos?.z ?? 0}`, 22, 33);
+  ctx.fillText(`HP ${pov.health ?? 20}/20  FOOD ${pov.food ?? 20}/20`, 22, 50);
+}
+
+// ==================== Form Hydration ====================
 
 function hydrateForms(cfg) {
-  const intervalSel = document.getElementById('cfg-interval');
-  const iv = String(cfg.proactive_interval_sec || 20);
-  if (intervalSel && !Array.from(intervalSel.options).some((o) => o.value === iv)) {
-    const opt = document.createElement('option');
-    opt.value = iv;
-    opt.textContent = `自定义 · 每 ${iv} 秒`;
-    intervalSel.appendChild(opt);
-  }
+  if (!cfg || formHydrated) return;
+  formHydrated = true;
   document.getElementById('cfg-model').value = cfg.model || 'gemini-helium';
   document.getElementById('cfg-effort').value = cfg.effort || 'medium';
-  document.getElementById('cfg-interval').value = iv;
+  document.getElementById('cfg-interval').value = String(cfg.proactive_interval_sec || 20);
   document.getElementById('cfg-persona').value = cfg.persona || 'lively';
   document.getElementById('cfg-voice').value = cfg.voice || 'zh-CN-XiaoyiNeural';
   document.getElementById('cfg-proactive').checked = Boolean(cfg.proactive_enabled);
   document.getElementById('cfg-local-chatter').checked = Boolean(cfg.local_event_chatter);
   document.getElementById('cfg-fb-enabled').checked = Boolean(cfg.fallback_enabled);
 
+  // v6 brain/voice controls
+  document.getElementById('cfg-agent-loop').checked = cfg.agent_loop_enabled !== false;
+  document.getElementById('cfg-loop-steps').value = String(cfg.agent_loop_max_steps || 3);
+  document.getElementById('lbl-loop-steps').textContent = String(cfg.agent_loop_max_steps || 3);
+  document.getElementById('cfg-voice-trigger').value = cfg.voice_trigger_mode || 'continuous';
+  document.getElementById('cfg-wake-words').value = cfg.wake_words || '晓伊,小伊,小艺,xiaoyi';
+  document.getElementById('cfg-ptt-key').value = cfg.ptt_key || 'ralt';
+
+  // Bot & toggles
   document.getElementById('cfg-bot-host').value = cfg.bot_host || '127.0.0.1';
-  document.getElementById('cfg-bot-port').value = cfg.bot_port || 25565;
+  document.getElementById('cfg-bot-port').value = String(cfg.bot_port || 25565);
   document.getElementById('cfg-bot-user').value = cfg.bot_username || 'Xiaoyi';
   document.getElementById('cfg-bot-owner').value = cfg.bot_owner || '';
   document.getElementById('cfg-bot-bridge').value = cfg.bot_bridge_mode || 'viaproxy';
-  document.getElementById('cfg-bot-bridge-port').value = cfg.bot_bridge_port || 25566;
-
-  document.getElementById('cfg-survival-reflexes').checked = cfg.survival_reflexes !== undefined ? Boolean(cfg.survival_reflexes) : true;
-  document.getElementById('cfg-bot-guard').checked = Boolean(cfg.bot_guard_enabled);
-  document.getElementById('cfg-bot-torch').checked = Boolean(cfg.bot_auto_torch);
-  document.getElementById('cfg-bot-sleep').checked = Boolean(cfg.bot_auto_sleep);
-  document.getElementById('cfg-bot-eat').checked = Boolean(cfg.bot_auto_eat);
-  document.getElementById('cfg-bot-chat').checked = Boolean(cfg.bot_chat_reply);
-  document.getElementById('cfg-cpm-emotes').checked = Boolean(cfg.cpm_emotes_enabled);
-  document.getElementById('cfg-hud-enabled').checked = Boolean(cfg.hud_enabled);
-  document.getElementById('cfg-open-panel').checked = Boolean(cfg.open_panel_on_start);
+  document.getElementById('cfg-bot-bridge-port').value = String(cfg.bot_bridge_port || 25566);
+  document.getElementById('cfg-survival-reflexes').checked = cfg.survival_reflexes !== false;
+  document.getElementById('cfg-auto-corpse-run').checked = Boolean(cfg.auto_corpse_run);
+  document.getElementById('cfg-bot-guard').checked = cfg.bot_guard_enabled !== false;
+  document.getElementById('cfg-bot-torch').checked = cfg.bot_auto_torch !== false;
+  document.getElementById('cfg-bot-sleep').checked = cfg.bot_auto_sleep !== false;
+  document.getElementById('cfg-bot-eat').checked = cfg.bot_auto_eat !== false;
+  document.getElementById('cfg-bot-chat').checked = cfg.bot_chat_reply !== false;
+  document.getElementById('cfg-cpm-emotes').checked = cfg.cpm_emotes_enabled !== false;
+  document.getElementById('cfg-hud-enabled').checked = cfg.hud_enabled !== false;
+  document.getElementById('cfg-open-panel').checked = cfg.open_panel_on_start !== false;
   document.getElementById('cfg-start-muted').checked = Boolean(cfg.start_muted);
+  document.getElementById('bld-mode').value = cfg.build_mode || 'precise';
+  document.getElementById('bld-consume').checked = cfg.build_consume_materials !== false;
+  document.getElementById('bld-speed').value = String(cfg.build_step_delay_ms || 120);
+  document.getElementById('bld-speed-val').textContent = String(cfg.build_step_delay_ms || 120);
 
-  if (cfg.build_mode) document.getElementById('bld-mode').value = cfg.build_mode;
-  if (cfg.build_consume_materials !== undefined) document.getElementById('bld-consume').checked = Boolean(cfg.build_consume_materials);
-  const bDelay = cfg.build_step_delay_ms ?? cfg.build_delay_ms;
-  if (bDelay) {
-    document.getElementById('bld-speed').value = String(bDelay);
-    document.getElementById('bld-speed-val').textContent = String(bDelay);
-  }
   renderFallbackList(cfg);
 }
 
-// ==================== Main State Render ====================
+function renderFallbackList(cfg) {
+  const el = document.getElementById('fallback-list');
+  if (!el) return;
+  const provs = cfg.fallback_providers || {};
+  const labels = { deepseek: 'DeepSeek', glm: 'GLM 智谱', gemini: 'Gemini API', custom: '自定义兼容' };
+  el.innerHTML = Object.entries(provs).map(([k, p]) => {
+    const r = fbResults[k];
+    const badge = r ? (r.ok ? `${r.latency_ms}ms` : '失败') : (p.has_key ? '已存 Key' : '测速');
+    return `
+      <div class="fb-row" data-fb="${esc(k)}">
+        <label class="toggle-switch">
+          <input type="checkbox" class="fb-en" ${p.enabled ? 'checked' : ''} />
+          <span class="toggle-track"><span class="toggle-thumb"></span></span>
+          <span class="toggle-text">${esc(labels[k] || k)}</span>
+        </label>
+        <input type="text" class="fb-url" placeholder="Base URL" value="${esc(p.base_url || '')}" />
+        <input type="text" class="fb-model" placeholder="Model" value="${esc(p.model || '')}" />
+        <input type="password" class="fb-key" placeholder="${esc(p.has_key ? (p.api_key_masked || '已配置') : 'API Key')}" />
+        <button class="btn xs" type="button" data-fb-test="${esc(k)}">${esc(badge)}</button>
+      </div>`;
+  }).join('');
+}
+
+// ==================== Main State Rendering ====================
 
 function renderState(s) {
   stateCache = s;
   const cfg = s.config || {};
   const bot = s.bot || {};
-  const botState = { ...bot, ...(s.bot_state || {}) };
-  const env = s.env || {};
-  const connected = Boolean(bot.connected || botState.connected);
+  const botState = s.bot_state || bot;
+  const connected = Boolean(bot.connected);
 
-  if (!formHydrated) {
-    hydrateForms(cfg);
-    formHydrated = true;
-  }
+  hydrateForms(cfg);
 
-  // Top live dot & status pills
-  const dot = document.getElementById('top-live-dot');
-  dot.className = 'live-dot ' + (s.phase === 'thinking' ? 'thinking' : s.phase === 'speaking' ? 'speaking' : (s.listening || connected) ? 'on' : '');
+  // Header pills
+  document.getElementById('pill-brain').textContent = `${s.model_label || 'Helium'} ${s.effort_label || 'Med'}`;
+  const micPill = document.getElementById('pill-mic');
+  const vtMode = cfg.voice_trigger_mode || 'continuous';
+  micPill.textContent = s.listening ? (vtMode === 'ptt' ? 'PTT 就绪' : vtMode === 'wake_word' ? '唤醒词监听' : '持续收音') : '已静音';
+  micPill.className = 'pill ' + (s.listening ? 'ok' : '');
 
-  const pBrain = document.getElementById('pill-brain');
-  pBrain.textContent = `AGY · ${s.model_label || 'Helium'} ${s.effort_label || 'Med'}`;
-  pBrain.className = 'pill info';
+  const botPill = document.getElementById('pill-bot');
+  botPill.textContent = connected ? `在线 · ${bot.username || cfg.bot_username || 'Xiaoyi'}` : (bot.starting ? '连接中…' : '未进游戏');
+  botPill.className = 'pill ' + (connected ? 'ok' : (bot.starting ? 'warn' : ''));
+  document.getElementById('top-live-dot')?.classList.toggle('online', connected);
 
-  const pMic = document.getElementById('pill-mic');
-  pMic.textContent = s.listening ? '持续收音' : '已静音';
-  pMic.className = 'pill ' + (s.listening ? 'ok' : '');
+  const vm = cfg.vision_mode || 'smart';
+  const vmText = vm === 'smart' ? (connected ? '省流停看屏' : '智能看屏') : (vm === 'always' ? '始终看屏' : '关闭看屏');
+  document.getElementById('pill-vision').textContent = vmText;
+  document.getElementById('vision-hint-pill').textContent = vmText;
 
-  const visionLabel = { smart: connected ? '已省流停看屏' : '智能看屏', always: '始终看屏', off: '已关看屏' }[cfg.vision_mode || 'smart'];
-  const pVis = document.getElementById('pill-vision');
-  pVis.textContent = visionLabel;
-  pVis.className = 'pill ' + (cfg.vision_mode === 'smart' && connected ? 'ok' : cfg.vision_mode === 'always' ? 'warn' : 'soft');
+  const cpmPill = document.getElementById('pill-cpm');
+  cpmPill.textContent = s.env?.cpm_installed ? 'CPM 26.2' : '待装 CPM';
+  cpmPill.className = 'pill hidden-sm ' + (s.env?.cpm_installed ? 'ok' : 'warn');
+  document.getElementById('cpm-status-line').textContent = s.env?.cpm_installed ? 'CPM 26.2 就绪' : '可点击联机页安装 CPM';
 
-  const pBot = document.getElementById('pill-bot');
-  pBot.textContent = connected ? `在线 · ${bot.username || 'Xiaoyi'}` : (bot.starting ? '连接中…' : '未进游戏');
-  pBot.className = 'pill ' + (connected ? 'ok' : bot.starting ? 'warn' : '');
+  // Topbar buttons
+  document.getElementById('lbl-bot-connect').textContent = connected ? '断开伙伴' : (bot.starting ? '连接中…' : '连接伙伴');
+  document.getElementById('btn-bot-connect').className = 'btn ' + (connected ? 'danger-soft' : 'primary');
+  document.getElementById('lbl-mic').textContent = s.listening ? '静音' : '开麦';
+  document.getElementById('btn-mic').className = 'btn ' + (s.listening ? 'primary-soft' : '');
 
-  const pCpm = document.getElementById('pill-cpm');
-  pCpm.textContent = env.cpm_installed ? 'CPM 26.2 就绪' : '未装 CPM';
-  pCpm.className = 'pill ' + (env.cpm_installed ? 'ok' : 'warn');
-
-  const connectBtn = document.getElementById('btn-bot-connect');
-  const connectActive = connected || bot.running;
-  connectBtn.classList.toggle('connected', connectActive);
-  document.getElementById('lbl-bot-connect').textContent = connectActive ? '断开伙伴' : '连接伙伴';
-  document.getElementById('ic-bot-connect').innerHTML = `<use href="#${connectActive ? 'i-unlink' : 'i-link'}"/>`;
-
-  document.getElementById('lbl-mic').textContent = s.listening ? '静音 Alt+V' : '开麦 Alt+V';
-  document.getElementById('ic-mic').innerHTML = `<use href="#${s.listening ? 'i-mic' : 'i-mic-off'}"/>`;
-
-  // Mood aura synced to bot phase / task
-  const vp = document.getElementById('stage-viewport');
-  if (vp) {
-    let mood = 'idle';
-    if (s.phase === 'thinking') mood = 'thinking';
-    else if (s.phase === 'speaking') mood = 'speaking';
-    else if (bot.buildStatus?.status === 'building') mood = 'building';
-    else if (botState.mode === 'guard' && connected) mood = 'combat';
-    vp.dataset.mood = mood;
-  }
-
-  // Skin stage
-  const sv = cfg.skin_variant || 'mint_3d';
-  const skinLabelMap = { mint_3d: '3D 薄荷少女（CPM）', starry_3d: '3D 星空裙（CPM）', vanilla_2d: '原版 2D Slim' };
-  document.getElementById('stage-variant-label').textContent = skinLabelMap[sv] || sv;
-  document.querySelectorAll('.seg-btn[data-skin]').forEach((b) => b.classList.toggle('active', b.dataset.skin === sv));
-  render3DSkin(sv);
-  document.getElementById('cpm-status-line').textContent = env.cpm_installed
-    ? `${env.cpm_filename || 'CPM 26.2'} · 零额外物品`
-    : '未装 CPM 26.2 模组';
+  // Skin stage sync
+  if (cfg.skin_variant) render3DSkin(cfg.skin_variant);
 
   // Vitals
   const hp = connected ? Number(bot.hp ?? 20) : 0;
   const food = connected ? Number(bot.food ?? 20) : 0;
-  document.getElementById('bar-hp').style.width = connected ? `${Math.max(0, Math.min(100, (hp / 20) * 100))}%` : '0%';
+  document.getElementById('bar-hp').style.width = `${Math.max(0, Math.min(100, (hp / 20) * 100))}%`;
+  document.getElementById('bar-food').style.width = `${Math.max(0, Math.min(100, (food / 20) * 100))}%`;
   document.getElementById('val-hp').textContent = connected ? `${hp}/20` : '--';
-  document.getElementById('bar-food').style.width = connected ? `${Math.max(0, Math.min(100, (food / 20) * 100))}%` : '0%';
   document.getElementById('val-food').textContent = connected ? `${food}/20` : '--';
   document.getElementById('meta-pos').textContent = connected && bot.pos ? `${Math.round(bot.pos.x)}, ${Math.round(bot.pos.y)}, ${Math.round(bot.pos.z)}` : '未连接';
-  document.getElementById('meta-dist').textContent = connected && bot.ownerDist != null ? `${bot.ownerDist} 格` : '--';
-  document.getElementById('meta-time').textContent = connected ? (bot.isNight ? '夜晚' : '白天') + (bot.isRaining ? ' · 雨' : '') : (s.save_summary?.time_label || '--');
+  document.getElementById('meta-dist').textContent = connected && bot.ownerDist != null ? `${bot.ownerDist}m` : '--';
+  const tod = Number(bot.timeOfDay ?? 0);
+  document.getElementById('meta-time').textContent = connected ? (tod >= 12541 && tod <= 23458 ? '夜晚' : '白天') : '--';
   document.getElementById('meta-model').textContent = `${s.model_label || 'Helium'} ${s.effort_label || 'Med'}`;
 
-  document.getElementById('btn-guard').classList.toggle('active', connected ? Boolean(bot.guardEnabled) : Boolean(cfg.bot_guard_enabled));
+  // Mode & preset highlights
+  const activeMode = botState.mode || s.companion_mode || cfg.companion_mode || 'follow';
+  document.querySelectorAll('#sidebar-mode-pills .mm-pill').forEach((b) => b.classList.toggle('active', b.dataset.mode === activeMode));
+  const bm = document.getElementById('brain-mode-pill');
+  if (bm) bm.textContent = MODE_LABELS[activeMode] || activeMode;
+  document.getElementById('btn-guard')?.classList.toggle('active', Boolean(bot.guardEnabled ?? cfg.bot_guard_enabled));
 
-  // Companion Mode, Voice SFX Mode & Vision Mode sync
-  const cmode = s.companion_mode || botState.mode || cfg.companion_mode || 'follow';
-  document.querySelectorAll('[data-mode]').forEach((b) => b.classList.toggle('active', b.dataset.mode === cmode));
-  document.querySelectorAll('[data-cmode]').forEach((b) => b.classList.toggle('active', b.dataset.cmode === cmode));
-  const bmPill = document.getElementById('brain-mode-pill');
-  if (bmPill) bmPill.textContent = MODE_LABELS[cmode] || cmode;
-
+  const presetId = s.active_preset || cfg.active_preset || 'co_op';
+  document.querySelectorAll('[data-preset]').forEach((b) => b.classList.toggle('active', b.dataset.preset === presetId));
+  document.querySelectorAll('[data-vision]').forEach((b) => b.classList.toggle('active', b.dataset.vision === vm));
   const vsfx = s.voice_sfx_mode || cfg.voice_sfx_mode || 'edge_tts';
   document.querySelectorAll('[data-vsfx]').forEach((b) => b.classList.toggle('active', b.dataset.vsfx === vsfx));
-  document.querySelectorAll('[data-vision]').forEach((b) => b.classList.toggle('active', b.dataset.vision === (cfg.vision_mode || 'smart')));
+  const qs = s.quota_saver_mode || cfg.quota_saver_mode || 'balanced';
+  document.querySelectorAll('[data-qsaver]').forEach((b) => b.classList.toggle('active', b.dataset.qsaver === qs));
 
-  const qsaver = s.quota_saver_mode || cfg.quota_saver_mode || 'balanced';
-  document.querySelectorAll('[data-qsaver]').forEach((b) => b.classList.toggle('active', b.dataset.qsaver === qsaver));
+  // Closed-loop Agent status & trace
+  renderAgentLoop(s.agent_loop);
 
-  // v5.0: One-click Scene Presets active highlight (Overview + Brain mirror)
-  const activePreset = s.active_preset || cfg.active_preset || 'co_op';
-  document.querySelectorAll('[data-preset]').forEach((b) => b.classList.toggle('active', b.dataset.preset === activePreset));
-
-  // v5.0: Context Compaction & Persistent Eco Worker telemetry
-  const ctx = s.context_stats || {};
-  const ctxTurn = Number(ctx.turn_count || 0);
-  const ctxMax = Math.max(12, Number(ctx.max_turns || cfg.auto_compact_turns || 36));
-  const ctxComp = Number(ctx.compaction_count || 0);
-  const ctxEco = Number(ctx.eco_turns || 0);
-  const ctxSub = document.getElementById('ctx-status-sub');
-  if (ctxSub) {
-    ctxSub.textContent = `当前上下文：${ctxTurn} / ${ctxMax} 轮 · 自动压缩 ${ctxComp} 次${ctx.has_summary ? '（已挂载交接摘要）' : ''}`;
-  }
-  const ctxBar = document.getElementById('ctx-prog-bar');
-  if (ctxBar) ctxBar.style.width = `${Math.min(100, Math.round((ctxTurn / ctxMax) * 100))}%`;
-  const ctxEcoPill = document.getElementById('ctx-eco-pill');
-  if (ctxEcoPill) ctxEcoPill.textContent = `持久副脑 ${ctxEco} 轮`;
-
-  // v5.0: Bilibili Cookie status badge (masked only)
-  const ckBadge = document.getElementById('bili-cookie-badge');
-  if (ckBadge) {
-    const hasCk = Boolean(cfg.has_bilibili_cookie);
-    ckBadge.textContent = hasCk ? '已配置 Cookie' : '未配置';
-    ckBadge.className = 'pill ' + (hasCk ? 'ok' : 'soft');
-  }
-
-  // v5.0: Live 2D Tactical Radar
-  drawRadar(botState.radar || bot.radar || null, Boolean(botState.inDeepDark || bot.inDeepDark), connected);
+  // Context stats & quota pill
+  const cs = s.context_stats || {};
+  const turns = Number(cs.turn_count || 0), maxT = Math.max(1, Number(cs.max_turns || 36));
+  document.getElementById('ctx-status-sub').textContent = `当前上下文：${turns} / ${maxT} 轮 · 自动压缩 ${cs.compaction_count || 0} 次`;
+  document.getElementById('ctx-eco-pill').textContent = `持久副脑 ${cs.eco_turns || 0} 轮`;
+  document.getElementById('ctx-prog-bar').style.width = `${Math.min(100, Math.round((turns / maxT) * 100))}%`;
 
   const qStats = s.quota_stats || {};
-  const qPill = document.getElementById('quota-stats-pill');
-  if (qPill) {
-    const localN = Number(qStats.local_0ms_handled || 0) + Number(qStats.vision_skipped_idle || 0);
-    const savedChars = Number(qStats.delta_chars_saved || 0);
-    const ecoN = Number(qStats.eco_routed || 0);
-    const cacheN = Number(qStats.cache_read || 0);
-    qPill.textContent = (localN || savedChars || ecoN || cacheN)
-      ? `省 ${localN} 次 · 省字 ${savedChars} · 缓存 ${cacheN}`
-      : '省流统计待命中';
-  }
+  document.getElementById('quota-stats-pill').textContent = `省图 ${qStats.vision_skipped_idle || 0} · 副脑 ${qStats.eco_routed || 0}`;
 
-  // Reflex & Combat stats pill in Bot tab
-  const rStats = botState.reflex_stats || {};
-  const cStats = botState.combat_stats || {};
-  const rPill = document.getElementById('reflex-stats-pill');
-  if (rPill) {
-    const dodges = Number(rStats.creeperDodges || 0);
-    const lava = Number(rStats.lavaEscapes || 0);
-    const dd = Number(rStats.deepDarkAvoids || 0);
-    const mlg = Number(rStats.mlgSaves || 0);
-    const kills = Number(cStats.kills || 0);
-    rPill.textContent = (dodges || lava || dd || mlg || kills)
-      ? `防爆 ${dodges} · 水桶 ${mlg} · 深暗 ${dd} · 战果 ${kills}`
-      : '避险与战神待命中';
-  }
+  // Bilibili Cookie badge
+  const ckBadge = document.getElementById('bili-cookie-badge');
+  if (ckBadge) ckBadge.textContent = cfg.has_bilibili_cookie ? '已配置 Cookie' : '未配置 Cookie';
 
-  // Multi-Step Plan Timeline
-  renderPlanTimeline(s, bot, botState, cfg, connected);
+  // LAN detect & ViaProxy line
+  const lanPill = document.getElementById('lan-detect-pill');
+  if (lanPill) lanPill.textContent = s.detected_lan_port ? `填入端口 ${s.detected_lan_port}` : '等待局域网端口…';
+  const vp = s.env?.viaproxy || {};
+  document.getElementById('vp-status-line').textContent =
+    `ViaProxy: ${vp.ready ? '就绪' : '未安装'} · Node deps: ${s.env?.bot_deps_installed ? '就绪' : '缺失'} · 本机图标库: ${s.env?.mc_icons?.ready ? `${s.env.mc_icons.item_count}物品/${s.env.mc_icons.block_count}方块` : '未定位26.2.jar'}`;
 
-  // Waypoints & Memory Notes
-  renderWaypoints(s.waypoints || []);
-  renderMemoryNotes(s.memory_notes || []);
+  const rs = botState.reflex_stats || {};
+  document.getElementById('reflex-stats-pill').textContent =
+    `水桶救命 ${rs.mlgSaves || 0} · 躲爆 ${rs.creeperDodges || 0} · 深暗 ${rs.deepDarkAvoids || 0}`;
 
-  // 3-Way Inventory
-  renderBackpackSection(s, bot, connected);
+  // Usage line
+  const u = s.last_usage || {};
+  document.getElementById('usage-mini').textContent = u.engine
+    ? `${u.engine}${u.duration_sec ? ` · ${Number(u.duration_sec).toFixed(1)}s` : ''}`
+    : 'Helium 闭环就绪';
+
+  // Sub-sections
+  renderPlanTimeline(s, bot, botState, connected);
+  renderHotbarAndInventory(s, bot, connected);
   renderSharedChests(s.shared_chests || []);
   renderCraftSuggestions(s.craft_suggestions || []);
-
-  // Chat Feed (only update DOM when changed & preserve scroll position if user scrolled up!)
+  renderWaypoints(s.waypoints || []);
+  renderMemoryNotes(s.memory_notes || []);
   renderChatFeed(s.chat_history || []);
-
-  // LAN / ViaProxy / Telemetry
-  const lanPill = document.getElementById('lan-detect-pill');
-  if (s.detected_lan_port) {
-    lanPill.textContent = `发现局域网端口 ${s.detected_lan_port}（点击应用）`;
-    lanPill.className = 'pill ok clickable';
-    const portInp = document.getElementById('cfg-bot-port');
-    if (portInp && document.activeElement !== portInp && Number(portInp.value) === 25565) {
-      portInp.value = String(s.detected_lan_port);
-    }
-  } else {
-    lanPill.textContent = '未检测到局域网开放（可手填）';
-    lanPill.className = 'pill soft clickable';
-  }
-
-  const vpReady = env.viaproxy?.ready;
-  document.getElementById('vp-status-line').textContent =
-    `Node.js: ${env.bot_deps_installed ? '就绪' : '缺依赖'} · ViaProxy 3.5.1: ${vpReady ? '就绪' : '需下载'} · Java: ${env.viaproxy?.java_path ? '就绪' : '缺失'}`;
-
-  const usage = s.last_usage || {};
-  const cacheTok = usage.cache_read_tokens || usage.cached_tokens || 0;
-  const usageTxt = usage.duration_sec != null
-    ? `${usage.engine || 'AGY'} · ${usage.duration_sec}s · 缓存 ${cacheTok} tok`
-    : '等待首次对话遥测…';
-  document.getElementById('usage-mini').textContent = usageTxt;
-  document.getElementById('telemetry-line').textContent = usageTxt;
-
   renderBuildStatus(bot.buildStatus || null, s.build_checkpoint || null);
   renderDiagnostics(s, botState, connected);
+  if (currentDeckTab === 'radar') {
+    drawRadar(bot.radar, Boolean(bot.inDeepDark), connected);
+  }
 }
 
-function renderPlanTimeline(s, bot, botState, cfg, connected) {
-  const taskSum = document.getElementById('task-summary');
-  const taskSteps = document.getElementById('task-steps');
-  const steps = botState.plan_steps || bot.taskSteps || [];
-  const sig = JSON.stringify({
-    connected,
-    active: bot.activeTask?.detail || bot.activeTask?.name || '',
-    steps,
-    recent: bot.recentTasks || [],
-  });
-  document.getElementById('vision-hint-pill').textContent = connected && cfg.vision_mode === 'smart'
-    ? '已省流停截屏'
-    : ({ smart: '智能省流', always: '始终看屏', off: '关闭看屏' }[cfg.vision_mode || 'smart']);
+function renderAgentLoop(loop) {
+  const pill = document.getElementById('agent-loop-pill');
+  const brainSt = document.getElementById('brain-loop-status');
+  const traceEl = document.getElementById('agent-loop-trace');
+  const active = Boolean(loop?.active);
+  const trace = Array.isArray(loop?.trace) ? loop.trace : [];
+  const sig = `${active}|${loop?.step || 0}|${trace.map((t) => `${t.step}:${t.action}:${t.ok}`).join(',')}`;
+  if (sig === lastLoopSig) return;
+  lastLoopSig = sig;
 
+  if (pill) {
+    pill.textContent = active ? `闭环纠错 ${loop.step}/${loop.max_steps}` : (trace.length > 1 ? `上次闭环 ${trace.length} 步` : '闭环待命');
+    pill.className = 'pill ' + (active ? 'info' : 'soft');
+  }
+  if (brainSt) brainSt.textContent = active ? `执行第 ${loop.step}/${loop.max_steps} 步` : '待命';
+  if (!traceEl) return;
+  if (!trace.length || (trace.length === 1 && trace[0].ok && !active)) {
+    traceEl.classList.add('hidden');
+    return;
+  }
+  traceEl.classList.remove('hidden');
+  traceEl.innerHTML = `<strong>闭环轨迹：</strong>` + trace.map((t) =>
+    `<span class="trace-chip ${t.ok ? 'ok' : 'fail'}">#${t.step} ${esc(t.action)} ${t.ok ? '✓' : '✗'}</span>`
+  ).join('<span>→</span>');
+}
+
+function renderPlanTimeline(s, bot, botState, connected) {
+  const steps = Array.isArray(botState.plan_steps) && botState.plan_steps.length
+    ? botState.plan_steps
+    : (Array.isArray(bot.taskSteps) ? bot.taskSteps : []);
+  const sig = `${connected}|${bot.activeTask?.detail || ''}|${steps.map((x) => `${x.title || x.text}:${x.status}`).join('|')}`;
   if (sig === lastTaskSig) return;
   lastTaskSig = sig;
-
-  if (steps.length) {
-    taskSum.textContent = bot.activeTask
-      ? `正在执行：${bot.activeTask.detail || bot.activeTask.name}`
-      : '多步计划执行进度';
-    taskSteps.innerHTML = steps.map((st, idx) => {
-      const stCls = ['done', 'active', 'failed'].includes(st.status) ? st.status : 'pending';
-      const sym = stCls === 'done' ? '✓' : stCls === 'active' ? '●' : stCls === 'failed' ? '!' : String(idx + 1);
-      const label = st.title || st.text || st.action || `步骤 ${idx + 1}`;
-      const conn = idx < steps.length - 1
-        ? `<span class="tl-conn ${stCls === 'done' ? 'done' : ''}"></span>`
-        : '';
-      return `<div class="tl-node ${stCls}" title="${esc(st.error || label)}"><span class="tl-dot">${sym}</span><span>${esc(label)}</span></div>${conn}`;
-    }).join('');
-  } else if (connected) {
-    taskSum.textContent = '实体在线空闲 · 语音、指令或右上角一键流程随时触发';
-    const rec = (bot.recentTasks || []).slice(0, 4);
-    taskSteps.innerHTML = rec.length
-      ? rec.map((r, i) => `<div class="tl-node done"><span class="tl-dot">✓</span><span>${esc(r.text || r.title)}</span></div>${i < rec.length - 1 ? '<span class="tl-conn done"></span>' : ''}`).join('')
-      : '<div class="empty-tip">暂无进行中的计划。点击右上角流程标签（筹备铁工具 / 整理共享箱 / 回基地休整）即可开始。</div>';
-  } else {
-    taskSum.textContent = '实体未连接 · 当前以桌面陪玩模式运行';
-    taskSteps.innerHTML = '<div class="empty-tip">打开 MC「对局域网开放」后点击右上角「连接伙伴」，即可同步多步计划与实时背包。</div>';
-  }
-}
-
-function renderWaypoints(wps) {
-  const el = document.getElementById('waypoints-list');
-  if (!el) return;
-  const sig = JSON.stringify(wps);
-  if (sig === lastWpSig) return;
-  lastWpSig = sig;
-  if (!wps.length) {
-    el.innerHTML = '<div class="empty-tip">尚未记录传送点，点「设家」或「+ 添加」。</div>';
+  document.getElementById('task-summary').textContent = bot.activeTask?.detail || (connected ? '在线空闲 · 随时喊我' : '未连接实体伙伴');
+  const el = document.getElementById('task-steps');
+  if (!steps.length) {
+    el.innerHTML = '<div class="empty-tip">暂无执行中的多步任务。</div>';
     return;
   }
-  el.innerHTML = wps.map((wp) => {
-    const dimKey = String(wp.dimension || 'overworld').replace(/^minecraft:/, '');
-    const dimCls = dimKey.includes('nether') ? 'nether' : dimKey.includes('end') ? 'end' : '';
-    const dimTxt = DIM_LABELS[wp.dimension] || DIM_LABELS[dimKey] || dimKey;
-    const coord = `${Math.round(wp.x ?? 0)}, ${Math.round(wp.y ?? 64)}, ${Math.round(wp.z ?? 0)}`;
-    return `
-      <div class="wp-chip" data-wp-go="${esc(wp.name)}" title="点击让晓伊前往「${esc(wp.name)}」">
-        <div class="wp-chip-main">
-          <span class="wp-dim ${dimCls}">${esc(dimTxt)}</span>
-          <strong>${esc(wp.name)}</strong>
-          <span class="wp-coord mono">${esc(coord)}</span>
-        </div>
-        <button class="mini-del" type="button" data-wp-del="${esc(wp.name)}" title="删除传送点">${svgIcon('i-cross', 'ic xs')}</button>
-      </div>
-    `;
-  }).join('');
+  el.innerHTML = steps.map((st) => `
+    <div class="plan-step ${esc(st.status || 'pending')}">
+      <span>${st.status === 'done' ? '✓' : st.status === 'failed' ? '✗' : st.status === 'active' ? '●' : '○'}</span>
+      <span>${esc(st.title || st.text || '')}</span>
+    </div>`).join('');
 }
 
-function renderMemoryNotes(notes) {
-  const el = document.getElementById('memory-list');
-  const cnt = document.getElementById('memory-count');
-  if (cnt) cnt.textContent = String(notes.length);
-  if (!el) return;
-  const sig = JSON.stringify(notes);
-  if (sig === lastMemSig) return;
-  lastMemSig = sig;
-  if (!notes.length) {
-    el.innerHTML = '<div class="empty-tip">暂无长期记忆便签，添加后跨重启持久保留。</div>';
-    return;
+function renderHotbarAndInventory(s, bot, connected) {
+  const inv = Array.isArray(bot.inventory) ? bot.inventory : [];
+  const hbEl = document.getElementById('hotbar-strip');
+  const invCountEl = document.getElementById('inv-count');
+  const used = inv.filter(Boolean).length;
+  invCountEl.textContent = connected ? `${used}/36` : '离线';
+  document.getElementById('btn-scan-chests')?.classList.toggle('hidden', !connected);
+  document.getElementById('btn-equip-best')?.classList.toggle('hidden', !connected);
+
+  // Hotbar slots 27..35
+  const hbHtml = [];
+  for (let i = 27; i < 36; i++) {
+    const it = inv[i];
+    if (it && it.name) {
+      hbHtml.push(`<div class="hb-slot filled ${classifyItem(it.name)}" title="${esc(zhItemName(it.name, it.displayName))} ×${it.count}">${mcIconHtml(it.name, it.count)}</div>`);
+    } else {
+      hbHtml.push('<div class="hb-slot"></div>');
+    }
   }
-  el.innerHTML = notes.slice(-16).reverse().map((n) => `
-    <div class="mem-item">
-      <div class="mem-left">
-        <span class="mem-tag">${esc(n.tag || '备注')}</span>
-        <span class="mem-text" title="${esc(n.text)}">${esc(n.text)}</span>
-      </div>
-      <button class="mini-del" type="button" data-mem-del="${esc(n.id)}" title="删除便签">${svgIcon('i-trash', 'ic xs')}</button>
-    </div>
-  `).join('');
-}
+  hbEl.innerHTML = hbHtml.join('');
 
-function renderBackpackSection(s, bot, connected) {
+  // Full deck inventory or save summary
   const saveEl = document.getElementById('save-overview');
   const bpEl = document.getElementById('backpack-section');
-  const scanBtn = document.getElementById('btn-scan-chests');
-  const eqBtn = document.getElementById('btn-equip-best');
-  scanBtn.classList.toggle('hidden', !connected);
-  eqBtn.classList.toggle('hidden', !connected);
-
-  if (connected) {
-    saveEl.classList.add('hidden');
-    bpEl.classList.remove('hidden');
-    const inv = bot.inventory || [];
-    const filledCnt = inv.filter(Boolean).length;
-    document.getElementById('inv-subtitle').textContent = `来自实体伙伴 ${bot.username || 'Xiaoyi'} 的实时状态（零额外物品）`;
-    document.getElementById('inv-count').textContent = `${filledCnt}/36 格`;
-
-    const eqSlots = [
-      ['头盔', 'i-helmet', bot.armor?.[0]],
-      ['胸甲', 'i-chestplate', bot.armor?.[1]],
-      ['护腿', 'i-legs', bot.armor?.[2]],
-      ['靴子', 'i-boots', bot.armor?.[3]],
-      ['副手', 'i-shield', bot.offhand],
-      ['主手', 'i-sword', bot.heldItem],
-    ];
-    document.getElementById('equip-strip').innerHTML = eqSlots.map(([lbl, ic, it]) => {
-      const cat = it ? classifyItem(it.name) : '';
-      const nm = it ? zhItemName(it.name, it.displayName) : '空';
-      const tip = it ? `${nm} (${it.name})` : `${lbl}（空）`;
-      return `
-        <div class="slot ${it ? 'filled' : ''}" data-cat="${cat}" title="${esc(tip)}">
-          <span class="s-lbl">${svgIcon(ic, 'ic xs')}${lbl}</span>
-          <span class="s-name">${esc(nm)}</span>
-        </div>
-      `;
-    }).join('');
-
-    document.getElementById('inv-grid').innerHTML = inv.map((it) => {
-      if (!it) return '<div class="slot"></div>';
-      const nm = zhItemName(it.name, it.displayName);
-      const cat = classifyItem(it.name);
-      return `
-        <div class="slot filled" data-cat="${cat}" title="${esc(nm + ' · ' + it.name + ' ×' + it.count)}">
-          <span class="s-name">${esc(nm)}</span>
-          <span class="s-cnt mono">×${it.count}</span>
-        </div>
-      `;
-    }).join('');
-  } else {
-    bpEl.classList.add('hidden');
+  if (!connected) {
     saveEl.classList.remove('hidden');
-    document.getElementById('inv-subtitle').textContent = '实体上线后切换为 36 格实时背包；离线期间展示只读存档速览';
-    document.getElementById('inv-count').textContent = '只读模式';
-    const svInfo = s.save_summary || {};
-    saveEl.innerHTML = [
-      ['当前存档', svInfo.world_name || '未检测到'],
-      ['游戏天数', svInfo.day != null ? `第 ${svInfo.day} 天` : '--'],
-      ['世界天气', svInfo.weather || '--'],
-      ['玩家坐标', svInfo.coords || '--'],
-    ].map(([k, v]) => `<div class="save-stat"><span>${esc(k)}</span><strong class="mono">${esc(v)}</strong></div>`).join('');
+    bpEl.classList.add('hidden');
+    const sum = s.save_summary || {};
+    saveEl.innerHTML = `
+      <div class="save-tile"><span>存档</span><strong>${esc(sum.world_name || '未读取')}</strong></div>
+      <div class="save-tile"><span>维度</span><strong>${esc(DIM_LABELS[sum.dimension] || sum.dimension || '--')}</strong></div>
+      <div class="save-tile"><span>天数</span><strong class="mono">${esc(sum.day ?? '--')}</strong></div>
+      <div class="save-tile"><span>死亡次数</span><strong class="mono">${esc(sum.deaths ?? '--')}</strong></div>`;
+    return;
   }
+
+  saveEl.classList.add('hidden');
+  bpEl.classList.remove('hidden');
+
+  const armor = Array.isArray(bot.armor) ? bot.armor : [];
+  const eqDef = [
+    ['头盔', armor[0]], ['胸甲', armor[1]], ['护腿', armor[2]], ['靴子', armor[3]],
+    ['副手', bot.offhand], ['主手', bot.heldItem],
+  ];
+  document.getElementById('equip-strip').innerHTML = eqDef.map(([label, it]) =>
+    it && it.name
+      ? `<div class="eq-slot" title="${esc(label + ' · ' + zhItemName(it.name))}">${mcIconHtml(it.name, null, 'mc-px-icon sm')}<span>${esc(label)}</span></div>`
+      : `<div class="eq-slot"><span>${esc(label)}</span><span style="opacity:.45">空</span></div>`
+  ).join('');
+
+  const slotsHtml = [];
+  for (let i = 0; i < 36; i++) {
+    const it = inv[i];
+    if (it && it.name) {
+      slotsHtml.push(`<div class="inv-slot filled ${classifyItem(it.name)}" title="${esc(zhItemName(it.name, it.displayName))} (${esc(it.name)}) ×${it.count}">${mcIconHtml(it.name, it.count)}</div>`);
+    } else {
+      slotsHtml.push('<div class="inv-slot"></div>');
+    }
+  }
+  document.getElementById('inv-grid').innerHTML = slotsHtml.join('');
 }
 
 function renderSharedChests(chests) {
-  const lbl = document.getElementById('lbl-inv-chests');
-  if (lbl) lbl.textContent = `共享箱子 (${chests.length})`;
-  const el = document.getElementById('shared-chests-grid');
-  if (!el) return;
-  const sig = JSON.stringify(chests);
+  document.getElementById('lbl-inv-chests').textContent = `箱子 (${chests.length})`;
+  const sig = chests.map((c) => `${c.x},${c.y},${c.z}:${(c.items || []).length}`).join('|');
   if (sig === lastChestSig) return;
   lastChestSig = sig;
+  const el = document.getElementById('shared-chests-grid');
   if (!chests.length) {
-    el.innerHTML = '<div class="empty-tip">尚未扫描到附近共享箱子。实体在线时点击「扫描箱子」建立箱库索引。</div>';
+    el.innerHTML = '<div class="empty-tip">尚未扫描到共享箱子。</div>';
     return;
   }
-  el.innerHTML = chests.map((ch) => {
-    const dim = DIM_LABELS[ch.dimension] || ch.dimension || '主世界';
-    const itemsHtml = (ch.items || []).slice(0, 10).map((it) =>
-      `<span class="chest-pill" title="${esc(it.name)}">${esc(zhItemName(it.name, it.name_zh))}<b class="mono">×${it.count}</b></span>`
-    ).join('') || '<span class="empty-tip">空箱</span>';
-    return `
-      <div class="chest-card">
-        <div class="chest-head">
-          <span class="mono">${svgIcon('i-chest', 'ic xs')} ${Math.round(ch.x)}, ${Math.round(ch.y)}, ${Math.round(ch.z)}</span>
-          <span class="wp-dim">${esc(dim)}</span>
-        </div>
-        <div class="chest-items">${itemsHtml}</div>
-      </div>
-    `;
+  el.innerHTML = chests.slice(0, 12).map((c) => {
+    const top = (c.items || []).slice(0, 6).map((it) => `${esc(zhItemName(it.name))}×${it.count}`).join('、');
+    return `<div class="chest-card"><strong>${esc(c.label || c.kind || '箱子')}</strong> <span class="mono card-sub">(${c.x},${c.y},${c.z})</span><div class="card-sub">${top || '空箱'}</div></div>`;
   }).join('');
 }
 
 function renderCraftSuggestions(list) {
-  const lbl = document.getElementById('lbl-inv-craft');
-  if (lbl) {
-    const readyCnt = list.filter((x) => x.can_craft).length;
-    lbl.textContent = readyCnt ? `可合成 (${readyCnt})` : '可合成推荐';
-  }
-  const el = document.getElementById('craft-list');
-  if (!el) return;
-  const sig = JSON.stringify(list);
+  document.getElementById('lbl-inv-craft').textContent = list.length ? `合成 (${list.length})` : '合成';
+  const sig = list.map((x) => x.id).join(',');
   if (sig === lastCraftSig) return;
   lastCraftSig = sig;
+  const el = document.getElementById('craft-list');
   if (!list.length) {
-    el.innerHTML = '<div class="empty-tip">暂无合成推荐，实体在线后自动结合背包与共享箱计算。</div>';
+    el.innerHTML = '<div class="empty-tip">暂无可合成推荐。</div>';
     return;
   }
-  el.innerHTML = list.map((it) => {
-    const missingText = it.can_craft
-      ? '材料齐全，可立即递归合成'
-      : `缺：${Array.isArray(it.missing) ? it.missing.join('、') : (it.missing || '若干材料')}`;
-    return `
-      <div class="craft-card ${it.can_craft ? 'ready' : ''}">
-        <div class="craft-top">
-          <strong>${esc(it.name_zh || zhItemName(it.id))}</strong>
-          <button class="btn xs ${it.can_craft ? 'primary' : ''}" type="button" data-craft-id="${esc(it.id)}">
-            ${it.can_craft ? '一键合成' : '补齐合成'}
-          </button>
-        </div>
-        <div class="craft-miss">${esc(missingText)}</div>
-      </div>
-    `;
-  }).join('');
+  el.innerHTML = list.map((it) => `
+    <div class="craft-card">
+      <div class="title-with-ic">${mcIconHtml(it.id, null, 'mc-px-icon sm')}<span>${esc(it.zh || zhItemName(it.id))}</span></div>
+      <button class="btn xs primary-soft" data-craft-id="${esc(it.id)}">合成</button>
+    </div>`).join('');
+}
+
+function renderWaypoints(wps) {
+  const sig = wps.map((w) => `${w.name}:${w.x},${w.y},${w.z}`).join('|');
+  if (sig === lastWpSig) return;
+  lastWpSig = sig;
+  const el = document.getElementById('waypoints-list');
+  if (!wps.length) {
+    el.innerHTML = '<div class="empty-tip">暂无传送点。</div>';
+    return;
+  }
+  el.innerHTML = wps.map((w) => `
+    <span class="wp-chip" data-wp-go="${esc(w.name)}">
+      <strong>${esc(w.name)}</strong>
+      <span class="mono card-sub">${Math.round(w.x)},${Math.round(w.y)},${Math.round(w.z)}</span>
+      <button class="wp-del" type="button" data-wp-del="${esc(w.name)}" aria-label="删除">×</button>
+    </span>`).join('');
+}
+
+function renderMemoryNotes(notes) {
+  document.getElementById('memory-count').textContent = String(notes.length);
+  const sig = notes.map((n) => `${n.id}:${n.text}`).join('|');
+  if (sig === lastMemSig) return;
+  lastMemSig = sig;
+  const el = document.getElementById('memory-list');
+  if (!notes.length) {
+    el.innerHTML = '<div class="empty-tip">还没有长期记忆便签。</div>';
+    return;
+  }
+  el.innerHTML = notes.map((n) => `
+    <div class="mem-item">
+      <span class="mem-tag">${esc(n.tag || '记忆')}</span>
+      <span class="txt" title="${esc(n.text)}">${esc(n.text)}</span>
+      <button class="wp-del" type="button" data-mem-del="${esc(n.id)}" aria-label="删除">×</button>
+    </div>`).join('');
 }
 
 function renderChatFeed(hist) {
-  const feed = document.getElementById('chat-feed');
-  if (!feed || !hist.length) return;
-  const slice = hist.slice(-30);
-  const sig = JSON.stringify(slice);
+  const sig = `${hist.length}|${hist[hist.length - 1]?.text || ''}`;
   if (sig === lastChatSig) return;
-  const nearBottom = (feed.scrollHeight - feed.scrollTop - feed.clientHeight) < 48;
   lastChatSig = sig;
-  feed.innerHTML = slice.map((m) => `
-    <div class="bubble ${esc(m.role)}">
-      <div class="bubble-meta">
-        <span>${esc(m.speaker || (m.role === 'user' ? '你' : '晓伊'))}</span>
-        <span class="mono">${esc(m.meta || m.time || '')}</span>
-      </div>
+  const el = document.getElementById('chat-feed');
+  if (!hist.length) {
+    el.innerHTML = '<div class="empty-tip">还没有对话记录。按 Alt+V 开麦或在下方发句话试试～</div>';
+    return;
+  }
+  el.innerHTML = hist.slice(-40).map((m) => `
+    <div class="chat-msg ${m.role === 'user' ? 'user' : 'assistant'}">
+      <div class="chat-meta"><span>${esc(m.speaker || (m.role === 'user' ? '你' : '晓伊'))}</span>${m.meta ? `<span>${esc(m.meta)}</span>` : ''}</div>
       <div>${esc(m.text)}</div>
-    </div>
-  `).join('');
-  if (nearBottom) feed.scrollTop = feed.scrollHeight;
+    </div>`).join('');
+  el.scrollTop = el.scrollHeight;
 }
-
-// ==================== Diagnostics & Color-Coded Logs ====================
 
 function renderDiagnostics(s, botState, connected) {
-  const grid = document.getElementById('diag-grid');
-  if (!grid) return;
-  const env = s.env || {};
-  const cfg = s.config || {};
-  const bot = s.bot || {};
-  const rStats = botState.reflex_stats || {};
-  const reflexOn = (s.survival_reflexes !== undefined ? s.survival_reflexes : cfg.survival_reflexes) !== false;
-  const chestCnt = (s.shared_chests || []).length;
-
-  const cards = [
-    ['i-cpu', 'AGY 主脑', `${s.model_label || 'Helium'} ${s.effort_label || 'Med'}`, 'ok'],
-    ['i-mic', '麦克风输入', env.mic_error ? env.mic_error : (env.mic_ready ? (env.mic_device || '已就绪') : '静音待机'), env.mic_error ? 'err' : (env.mic_ready ? 'ok' : 'warn')],
-    ['i-cube', 'CPM 3D 模组', env.cpm_installed ? (env.cpm_filename || '已安装') : '未安装', env.cpm_installed ? 'ok' : 'warn'],
-    ['i-server', 'ViaProxy 3.5.1', env.viaproxy?.ready ? 'Java + JAR 就绪' : '缺少 JAR 或 Java', env.viaproxy?.ready ? 'ok' : 'err'],
-    ['i-plug', 'Mineflayer 依赖', env.bot_deps_installed ? '已就绪（零额外物品）' : '未安装依赖', env.bot_deps_installed ? 'ok' : 'err'],
-    ['i-folder', '本地投影库', `${env.schematics_count ?? 0} 个投影文件`, 'ok'],
-    ['i-eye', '智能看屏策略', { smart: connected ? '联机已省流停屏' : '离线看屏中', always: '始终看屏', off: '已关闭' }[cfg.vision_mode || 'smart'], 'ok'],
-    ['i-link', '实体连接状态', connected ? `在线 (${bot.username || 'Xiaoyi'})` : (bot.lastError || '未连接'), connected ? 'ok' : (bot.lastError ? 'err' : 'warn')],
-    ['i-shield', '生存反射 / 共享箱', `${reflexOn ? '守护开' : '守护关'} · ${chestCnt} 箱 · 防爆 ${rStats.creeperDodges || 0}`, reflexOn ? 'ok' : 'warn'],
+  const items = [
+    ['AGY 主脑', `${s.model_label || 'Helium'} ${s.effort_label || 'Med'}`, 'ok'],
+    ['实体连接', connected ? '已连入 26.2' : '离线待机', connected ? 'ok' : 'warn'],
+    ['ViaProxy 桥接', s.env?.viaproxy?.ready ? '就绪' : '未安装', s.env?.viaproxy?.ready ? 'ok' : 'err'],
+    ['CPM 3D 模组', s.env?.cpm_installed ? '已安装 26.2' : '未安装', s.env?.cpm_installed ? 'ok' : 'warn'],
+    ['本机 26.2 图标库', s.env?.mc_icons?.ready ? `${s.env.mc_icons.item_count} 物品` : '未找到', s.env?.mc_icons?.ready ? 'ok' : 'warn'],
+    ['语音监听', s.env?.mic_ready ? '麦克风就绪' : (s.env?.mic_error || '未启用'), s.env?.mic_ready ? 'ok' : 'warn'],
+    ['Skinview3D 引擎', useWebglSkin ? 'WebGL 硬件加速' : 'CSS3D 回退', useWebglSkin ? 'ok' : 'warn'],
+    ['闭环自纠错', s.config?.agent_loop_enabled !== false ? `开启 (最多 ${s.config?.agent_loop_max_steps || 3} 步)` : '已关闭', s.config?.agent_loop_enabled !== false ? 'ok' : 'warn'],
+    ['最近伤害来源', botState.combat_stats?.lastAttacker || '无', 'ok'],
   ];
-
-  const sig = JSON.stringify(cards);
+  const sig = items.map((x) => x.join(':')).join('|');
   if (sig === lastDiagSig) return;
   lastDiagSig = sig;
-
-  const okCnt = cards.filter((c) => c[3] === 'ok').length;
-  const sumPill = document.getElementById('diag-summary-pill');
-  if (sumPill) {
-    sumPill.textContent = `${okCnt}/${cards.length} 项正常`;
-    sumPill.className = 'pill mono ' + (okCnt === cards.length ? 'ok' : okCnt >= 6 ? 'warn' : 'err');
-  }
-
-  grid.innerHTML = cards.map(([ic, k, v, cls]) => `
-    <div class="diag-item ${cls}">
-      <div class="diag-ic">${svgIcon(ic, 'ic')}</div>
-      <div class="diag-body">
-        <span>${esc(k)}</span>
-        <strong title="${esc(v)}">${esc(v)}</strong>
-      </div>
-    </div>
-  `).join('');
+  const okCount = items.filter((x) => x[2] === 'ok').length;
+  document.getElementById('diag-summary-pill').textContent = `${okCount}/${items.length} 项正常`;
+  document.getElementById('diag-grid').innerHTML = items.map(([k, v, st]) =>
+    `<div class="diag-card ${st}"><div class="dt">${esc(k)}</div><div class="dv">${esc(v)}</div></div>`
+  ).join('');
+  document.getElementById('telemetry-line').textContent =
+    `上下文 ${s.context_stats?.turn_count || 0}/${s.context_stats?.max_turns || 36} · 压缩 ${s.context_stats?.compaction_count || 0} 次 · 省字 ${s.quota_stats?.delta_chars_saved || 0}`;
 }
 
+// ==================== Logs ====================
+
 function classifyLogLine(line) {
-  const s = String(line || '');
-  if (/\b(ERROR|ERR|EXCEPTION|TRACEBACK|FATAL|FAIL)\b|错误|失败/i.test(s)) return 'ERROR';
-  if (/\b(WARN|WARNING)\b|警告/i.test(s)) return 'WARN';
-  if (/\bDEBUG\b/i.test(s)) return 'DEBUG';
+  const s = String(line || '').toUpperCase();
+  if (s.includes('ERROR') || s.includes('EXCEPTION') || s.includes('TRACEBACK')) return 'ERROR';
+  if (s.includes('WARN')) return 'WARN';
   return 'INFO';
 }
 
-function formatLogDisplay(line) {
-  return String(line || '')
-    .replace(/^(\[[^\]]+\]\s+)(?:INFO|WARN|WARNING|ERROR|ERR|DEBUG)\s+/i, '$1')
-    .replace(/^(?:INFO|WARN|WARNING|ERROR|ERR|DEBUG)\s+/i, '');
-}
-
 function renderLogs() {
-  const box = document.getElementById('log-box');
-  if (!box) return;
+  const el = document.getElementById('log-box');
+  if (!el) return;
   const filtered = cachedLogLines.filter((ln) => currentLogFilter === 'ALL' || classifyLogLine(ln) === currentLogFilter);
-  if (!filtered.length) {
-    box.innerHTML = '<div class="empty-tip">当前筛选条件下暂无日志。</div>';
-    return;
-  }
-  box.innerHTML = filtered.map((ln) => {
-    const lvl = classifyLogLine(ln);
-    return `<div class="log-line ${lvl}"><span class="log-badge">${lvl}</span><span class="log-txt">${esc(formatLogDisplay(ln))}</span></div>`;
-  }).join('');
-  box.scrollTop = box.scrollHeight;
+  el.innerHTML = filtered.length
+    ? filtered.map((ln) => {
+        const cls = classifyLogLine(ln) === 'ERROR' ? 'err' : (classifyLogLine(ln) === 'WARN' ? 'warn' : 'info');
+        return `<div class="log-line ${cls}">${esc(ln)}</div>`;
+      }).join('')
+    : '<div class="empty-tip">暂无匹配日志</div>';
+  el.scrollTop = el.scrollHeight;
 }
 
 function setLogFilter(lvl) {
@@ -1043,47 +1079,64 @@ function setLogFilter(lvl) {
 
 async function loadLogs() {
   try {
-    const d = await api('/api/logs?limit=150');
-    cachedLogLines = d.lines || [];
+    const out = await api('/api/logs?limit=180');
+    cachedLogLines = out.lines || [];
     renderLogs();
   } catch {}
 }
 
-// ==================== Blueprint & Schematic Builder ====================
+// ==================== 2D Tactical Radar ====================
+
+function drawRadar(radar, inDeepDark, connected) {
+  const canvas = document.getElementById('radar-canvas');
+  if (!canvas) return;
+  const ctx = canvas.getContext('2d');
+  const W = canvas.width, H = canvas.height, cx = W / 2, cy = H / 2, R = Math.min(W, H) / 2 - 10;
+  ctx.clearRect(0, 0, W, H);
+  ctx.fillStyle = inDeepDark ? '#07222c' : (document.documentElement.getAttribute('data-theme') === 'sakura' ? '#f6eeec' : '#0b0e14');
+  ctx.beginPath(); ctx.arc(cx, cy, R, 0, Math.PI * 2); ctx.fill();
+  ctx.strokeStyle = 'rgba(148,163,184,0.22)';
+  ctx.lineWidth = 1;
+  [0.33, 0.66, 1].forEach((f) => { ctx.beginPath(); ctx.arc(cx, cy, R * f, 0, Math.PI * 2); ctx.stroke(); });
+  ctx.beginPath(); ctx.moveTo(cx - R, cy); ctx.lineTo(cx + R, cy); ctx.moveTo(cx, cy - R); ctx.lineTo(cx, cy + R); ctx.stroke();
+
+  if (!connected || !radar) return;
+  const range = Number(radar.range || 24);
+  document.getElementById('radar-range-pill').textContent = `${range}m`;
+  const plot = (dx, dz, col, r) => {
+    const px = cx + (dx / range) * R, py = cy + (dz / range) * R;
+    if (Math.hypot(px - cx, py - cy) > R) return;
+    ctx.fillStyle = col;
+    ctx.beginPath(); ctx.arc(px, py, r, 0, Math.PI * 2); ctx.fill();
+  };
+  for (const pt of radar.points || []) plot(pt.dx, pt.dz, pt.kind === 'chest' ? '#fbbf24' : '#c084fc', 3.5);
+  for (const e of radar.entities || []) {
+    const col = e.kind === 'owner' ? '#38bdf8' : e.kind === 'hostile' ? '#f87171' : e.kind === 'warden' ? '#c084fc' : e.kind === 'villager' ? '#34d399' : '#94a3b8';
+    plot(e.dx, e.dz, col, e.kind === 'owner' ? 5 : 3.8);
+  }
+  ctx.fillStyle = '#1bd96a';
+  ctx.beginPath(); ctx.arc(cx, cy, 4.5, 0, Math.PI * 2); ctx.fill();
+}
+
+// ==================== Blueprints & Builder ====================
 
 function renderBuildStatus(bs, ckpt) {
-  const banner = document.getElementById('build-checkpoint-banner');
-  if (banner) {
-    const showCkpt = ckpt && (!bs || ['idle', 'cancelled', 'done'].includes(bs.status));
-    banner.classList.toggle('hidden', !showCkpt);
-    if (showCkpt) {
-      document.getElementById('ckpt-title').textContent = `发现未完成建造：「${ckpt.name}」`;
-      document.getElementById('ckpt-desc').textContent = `已保存至 ${ckpt.startIndex}/${ckpt.totalBlocks} 块，点击可断点续建`;
+  const ck = document.getElementById('build-checkpoint-banner');
+  if (ck) {
+    const show = ckpt && ckpt.has_checkpoint && (!bs || bs.status === 'idle');
+    ck.classList.toggle('hidden', !show);
+    if (show) {
+      document.getElementById('ckpt-title').textContent = `断点：${ckpt.name || '未完成建造'}`;
+      document.getElementById('ckpt-desc').textContent = `进度 ${ckpt.current_index || 0}/${ckpt.total_blocks || 0}`;
     }
   }
-  const pill = document.getElementById('build-state-pill');
-  if (!pill) return;
-  const statusMap = {
-    idle: ['空闲', 'soft'],
-    building: ['施工中', 'ok'],
-    paused: ['已暂停', 'warn'],
-    missing_materials: ['缺材料暂停', 'warn'],
-    done: ['建造完成', 'ok'],
-    cancelled: ['已取消', 'soft'],
-    error: ['建造出错', 'err'],
-  };
-  const st = bs?.status || 'idle';
-  const [lbl, cls] = statusMap[st] || [st, 'soft'];
-  pill.textContent = lbl;
-  pill.className = 'pill ' + cls;
-
-  const total = Number(bs?.totalBlocks || 0);
-  const idx = Number(bs?.currentIndex || 0);
+  if (!bs) return;
+  const total = Number(bs.totalBlocks || 0), idx = Number(bs.currentIndex || 0);
   const pct = total > 0 ? Math.min(100, Math.round((idx / total) * 100)) : 0;
+  document.getElementById('build-state-pill').textContent = bs.status || '空闲';
   document.getElementById('bld-prog-bar').style.width = `${pct}%`;
   document.getElementById('bld-prog-pct').textContent = `${pct}%`;
-  document.getElementById('bld-prog-text').textContent =
-    bs?.lastMessage || (total > 0 ? `第 ${(bs.currentLayer || 0) + 1}/${bs.totalLayers || 1} 层 · ${idx}/${total} 块` : '等待开始施工');
+  document.getElementById('bld-prog-text').textContent = bs.lastMessage || (total ? `${idx}/${total} 块` : '等待开始施工');
 }
 
 async function loadSchematics(force = false) {
@@ -1094,100 +1147,57 @@ async function loadSchematics(force = false) {
     const filesEl = document.getElementById('sch-files-list');
     const files = d.files || [];
     filesEl.innerHTML = files.length
-      ? files.map((f) => `
-          <button class="bp-item" type="button" data-bp-source="${esc(f.source)}" data-bp-id="${esc(f.id)}">
-            <strong>${esc(f.name)}</strong>
-            <span>${esc(f.kind)} · ${esc(f.size_kb)} KB</span>
-          </button>
-        `).join('')
-      : '<div class="empty-tip">暂未扫描到投影文件，可拖入 .litematic 或用 AI 生成。</div>';
-
-    const presetsEl = document.getElementById('sch-presets-list');
-    presetsEl.innerHTML = (d.presets || []).map((p) => `
-      <button class="bp-item" type="button" data-bp-source="preset" data-bp-id="${esc(p.id)}">
-        <strong>${esc(p.name)}</strong>
-        <span class="mono">${esc(p.category)} · ${p.size.x}×${p.size.y}×${p.size.z} · ${p.total_blocks} 块</span>
-      </button>
-    `).join('');
-
-    if (!currentBp && files.length) {
-      selectBlueprint(files[0].source, files[0].id);
-    } else if (!currentBp && (d.presets || []).length) {
-      selectBlueprint('preset', d.presets[0].id);
-    }
-  } catch (e) {
-    toast('读取投影列表失败：' + e.message, true);
-  }
+      ? files.map((f) => `<button class="bp-item" type="button" data-bp-source="${esc(f.source)}" data-bp-id="${esc(f.id)}"><strong>${esc(f.name)}</strong><small>${esc(f.kind)} · ${esc(f.size_kb)} KB</small></button>`).join('')
+      : '<div class="empty-tip">暂未扫描到投影文件。</div>';
+    document.getElementById('sch-presets-list').innerHTML = (d.presets || []).map((p) =>
+      `<button class="bp-item" type="button" data-bp-source="preset" data-bp-id="${esc(p.id)}"><strong>${esc(p.name)}</strong><small class="mono">${p.size.x}×${p.size.y}×${p.size.z} · ${p.total_blocks} 块</small></button>`
+    ).join('');
+    if (!currentBp && (d.presets || []).length) selectBlueprint('preset', d.presets[0].id);
+  } catch (e) { toast('读取投影失败：' + e.message, true); }
 }
 
 function renderBlueprintMaterials(mats) {
   const el = document.getElementById('bp-materials');
   if (!el) return;
-  if (!mats.length) {
-    el.innerHTML = '<div class="empty-tip">无材料需求</div>';
-    return;
-  }
+  if (!mats.length) { el.innerHTML = '<div class="empty-tip">无材料需求</div>'; return; }
   el.innerHTML = mats.map((m) => {
-    const key = String(m.id || '').replace(/^minecraft:/, '');
-    const d = currentMatDiff[key] || currentMatDiff[m.id] || null;
-    if (d) {
-      const rawSt = String(d.status || '').toLowerCase();
-      const st = (rawSt === 'ok' || rawSt === 'enough') ? 'enough' : rawSt === 'partial' ? 'partial' : 'missing';
-      const have = Number(d.have_bot || 0) + Number(d.have_chest || 0);
-      const tip = `背包 ${d.have_bot || 0} + 箱子 ${d.have_chest || 0} / 需求 ${d.need || m.count}`;
-      return `<span class="mat-chip diff-${st}" title="${esc(tip)}">${esc(d.zh || m.zh)}<b class="mono">×${m.count}</b><span class="diff-badge mono">${have}/${d.need || m.count}</span></span>`;
-    }
-    return `<span class="mat-chip">${esc(m.zh)}<b class="mono">×${m.count}</b></span>`;
+    const key = stripMcNs(m.id);
+    const d = currentMatDiff[key] || null;
+    const rawSt = d ? String(d.status || '').toLowerCase() : '';
+    const st = rawSt === 'ok' || rawSt === 'enough' ? 'enough' : rawSt === 'partial' ? 'partial' : (d ? 'missing' : '');
+    const suffix = d ? ` (${Number(d.have_bot || 0) + Number(d.have_chest || 0)}/${d.need || m.count})` : '';
+    return `<span class="mat-chip ${st}">${mcIconHtml(key, null, 'mc-px-icon sm')}<span>${esc(d?.zh || m.zh)}</span><b class="mono">×${m.count}${esc(suffix)}</b></span>`;
   }).join('');
 }
 
 async function fetchMaterialDiff(source, id, rotation) {
   try {
-    const out = await api('/api/schematics/material_diff', {
-      method: 'POST',
-      body: JSON.stringify({ source, id, rotation }),
-    });
+    const out = await api('/api/schematics/material_diff', { method: 'POST', body: JSON.stringify({ source, id, rotation }) });
     if (out.ok && Array.isArray(out.items)) {
-      const map = {};
-      for (const it of out.items) {
-        map[String(it.id || '').replace(/^minecraft:/, '')] = it;
-      }
-      currentMatDiff = map;
+      currentMatDiff = {};
+      for (const it of out.items) currentMatDiff[stripMcNs(it.id)] = it;
       if (currentBp?.summary?.materials) renderBlueprintMaterials(currentBp.summary.materials);
     }
-  } catch {
-    // Gracefully skip if backend endpoint not enabled yet
-  }
+  } catch {}
 }
 
 async function selectBlueprint(source, id, rotation = 0) {
-  document.querySelectorAll('.bp-item').forEach((b) => {
-    b.classList.toggle('active', b.dataset.bpId === id && b.dataset.bpSource === source);
-  });
-  document.querySelectorAll('.rot-group .seg-btn').forEach((b) => {
-    b.classList.toggle('active', Number(b.dataset.rot) === rotation);
-  });
+  document.querySelectorAll('.bp-item').forEach((b) => b.classList.toggle('active', b.dataset.bpId === id && b.dataset.bpSource === source));
+  document.querySelectorAll('.rot-group .seg-btn').forEach((b) => b.classList.toggle('active', Number(b.dataset.rot) === rotation));
   try {
-    const out = await api('/api/schematics/inspect', {
-      method: 'POST',
-      body: JSON.stringify({ source, id, rotation, y: 0 }),
-    });
+    const out = await api('/api/schematics/inspect', { method: 'POST', body: JSON.stringify({ source, id, rotation, y: 0 }) });
     const bp = out.blueprint;
     currentBp = { source, id, rotation, summary: bp, layer: bp.layer_slice };
     currentMatDiff = {};
     document.getElementById('bp-title').textContent = bp.name;
-    document.getElementById('bp-meta').textContent = bp.description || `${bp.author ? '作者 ' + bp.author + ' · ' : ''}${bp.source === 'preset' ? '内置已校验蓝图' : '投影文件'}`;
+    document.getElementById('bp-meta').textContent = bp.description || '内置已校验蓝图';
     document.getElementById('bp-size-pill').textContent = `${bp.size.x} × ${bp.size.y} × ${bp.size.z}`;
     document.getElementById('bp-block-count').textContent = `共 ${bp.total_blocks} 块`;
-
-    const warnEl = document.getElementById('bp-warn-line');
+    const warn = document.getElementById('bp-warn-line');
     if (bp.entity_count > 0 || bp.tile_entity_count > 0) {
-      warnEl.classList.remove('hidden');
-      warnEl.textContent = `提示：含 ${bp.tile_entity_count || 0} 个方块实体（箱子/漏斗/熔炉）与 ${bp.entity_count || 0} 个实体（矿车/盔甲架等需手动补放）`;
-    } else {
-      warnEl.classList.add('hidden');
-    }
-
+      warn.classList.remove('hidden');
+      warn.textContent = `含 ${bp.tile_entity_count || 0} 个方块实体 / ${bp.entity_count || 0} 个实体`;
+    } else warn.classList.add('hidden');
     const slider = document.getElementById('layer-slider');
     slider.max = Math.max(0, (bp.size.y || 1) - 1);
     slider.value = 0;
@@ -1195,17 +1205,11 @@ async function selectBlueprint(source, id, rotation = 0) {
     drawLayerCanvas(bp.layer_slice);
     renderBlueprintMaterials(bp.materials || []);
     fetchMaterialDiff(source, id, rotation);
-  } catch (e) {
-    toast('解析蓝图失败：' + e.message, true);
-  }
+  } catch (e) { toast('解析蓝图失败：' + e.message, true); }
 }
 
-function setBpRotation(deg) {
-  if (!currentBp) return;
-  selectBlueprint(currentBp.source, currentBp.id, deg);
-}
+function setBpRotation(deg) { if (currentBp) selectBlueprint(currentBp.source, currentBp.id, deg); }
 
-let layerTimer = null;
 function onLayerSliderChange(yVal) {
   if (!currentBp) return;
   const y = Number(yVal);
@@ -1214,216 +1218,97 @@ function onLayerSliderChange(yVal) {
   clearTimeout(layerTimer);
   layerTimer = setTimeout(async () => {
     try {
-      const out = await api('/api/schematics/layer', {
-        method: 'POST',
-        body: JSON.stringify({ source: currentBp.source, id: currentBp.id, rotation: currentBp.rotation, y }),
-      });
-      currentBp.layer = out.layer;
-      drawLayerCanvas(out.layer);
+      const out = await api('/api/schematics/layer', { method: 'POST', body: JSON.stringify({ source: currentBp.source, id: currentBp.id, rotation: currentBp.rotation, y }) });
+      if (out.layer) drawLayerCanvas(out.layer);
     } catch {}
-  }, 60);
-}
-
-function renderLayerLegend(cells) {
-  const el = document.getElementById('layer-legend');
-  if (!el) return;
-  const seen = new Map();
-  for (const c of cells || []) {
-    const label = c[3] || c[2];
-    if (label && !seen.has(label)) seen.set(label, c[2] || '#64748b');
-    if (seen.size >= 8) break;
-  }
-  el.innerHTML = Array.from(seen.entries()).map(([nm, col]) =>
-    `<span class="leg-chip"><i class="leg-swatch" style="background:${esc(col)}"></i>${esc(nm)}</span>`
-  ).join('');
+  }, 80);
 }
 
 function drawLayerCanvas(layer) {
-  const cv = document.getElementById('layer-canvas');
-  if (!cv || !layer) return;
-  const ctx = cv.getContext('2d');
-  const tc = getThemeColors();
-  const W = cv.width, H = cv.height;
-
-  ctx.fillStyle = tc.canvasBg;
+  const canvas = document.getElementById('layer-canvas');
+  if (!canvas || !layer) return;
+  const ctx = canvas.getContext('2d');
+  const W = canvas.width, H = canvas.height;
+  ctx.clearRect(0, 0, W, H);
+  ctx.fillStyle = document.documentElement.getAttribute('data-theme') === 'sakura' ? '#f6eeec' : '#0b0e14';
   ctx.fillRect(0, 0, W, H);
-
-  const bw = Math.max(1, layer.width || 1);
-  const bd = Math.max(1, layer.depth || 1);
-  const pad = 20;
-  const cell = Math.max(4, Math.min(30, Math.floor(Math.min((W - pad * 2) / bw, (H - pad * 2) / bd))));
-  const ox = Math.floor((W - bw * cell) / 2);
-  const oz = Math.floor((H - bd * cell) / 2);
-
-  // Drafting gridlines
-  ctx.strokeStyle = tc.grid;
-  ctx.lineWidth = 1;
-  ctx.beginPath();
-  for (let gx = 0; gx <= bw; gx++) {
-    ctx.moveTo(ox + gx * cell + 0.5, oz);
-    ctx.lineTo(ox + gx * cell + 0.5, oz + bd * cell);
+  const cells = layer.cells || [];
+  const bw = Math.max(1, Number(layer.width || layer.size_x || 1));
+  const bd = Math.max(1, Number(layer.depth || layer.size_z || 1));
+  const cell = Math.max(6, Math.min(28, Math.floor(Math.min((W - 36) / bw, (H - 32) / bd))));
+  const ox = Math.floor((W - bw * cell) / 2), oz = Math.floor((H - bd * cell) / 2);
+  layerMeta = { cell, ox, oz, bw, bd, cells };
+  ctx.strokeStyle = 'rgba(148,163,184,0.12)';
+  for (let x = 0; x <= bw; x++) { ctx.beginPath(); ctx.moveTo(ox + x * cell, oz); ctx.lineTo(ox + x * cell, oz + bd * cell); ctx.stroke(); }
+  for (let z = 0; z <= bd; z++) { ctx.beginPath(); ctx.moveTo(ox, oz + z * cell); ctx.lineTo(ox + bw * cell, oz + z * cell); ctx.stroke(); }
+  const counts = new Map();
+  for (const c of cells) {
+    const id = stripMcNs(c.id || c.name || c.block);
+    const col = getBlockHexColor(id) || '#64748b';
+    ctx.fillStyle = col;
+    ctx.fillRect(ox + c.x * cell + 1, oz + c.z * cell + 1, cell - 2, cell - 2);
+    counts.set(id, (counts.get(id) || 0) + 1);
   }
-  for (let gz = 0; gz <= bd; gz++) {
-    ctx.moveTo(ox, oz + gz * cell + 0.5);
-    ctx.lineTo(ox + bw * cell, oz + gz * cell + 0.5);
-  }
-  ctx.stroke();
-
-  // Bounding border
-  ctx.strokeStyle = tc.border;
-  ctx.lineWidth = 1.5;
-  ctx.strokeRect(ox - 0.5, oz - 0.5, bw * cell + 1, bd * cell + 1);
-
-  // Ghost footprint elevation silhouette
-  if (layer.footprint && layer.footprint.length) {
-    ctx.fillStyle = tc.ghost;
-    for (const [fx, fz] of layer.footprint) {
-      ctx.fillRect(ox + fx * cell + 1, oz + fz * cell + 1, Math.max(1, cell - 2), Math.max(1, cell - 2));
-    }
-  }
-
-  // Blocks with crisp subtle bevel highlight
-  for (const c of layer.cells || []) {
-    const [x, z, col] = c;
-    const bx = ox + x * cell;
-    const bz = oz + z * cell;
-    const sz = Math.max(1, cell - (cell > 6 ? 1 : 0));
-    ctx.fillStyle = col || '#64748b';
-    ctx.fillRect(bx, bz, sz, sz);
-    if (cell >= 10) {
-      ctx.fillStyle = 'rgba(255,255,255,0.16)';
-      ctx.fillRect(bx, bz, sz, 2);
-      ctx.fillStyle = 'rgba(0,0,0,0.18)';
-      ctx.fillRect(bx, bz + sz - 2, sz, 2);
-    }
-  }
-
-  // Active hover crosshair
-  if (hoverCell && hoverCell.gx >= 0 && hoverCell.gx < bw && hoverCell.gz >= 0 && hoverCell.gz < bd) {
-    const cx = ox + hoverCell.gx * cell;
-    const cz = oz + hoverCell.gz * cell;
-    ctx.strokeStyle = tc.cross;
-    ctx.lineWidth = 1.5;
-    ctx.strokeRect(cx + 0.5, cz + 0.5, cell - 1, cell - 1);
-    ctx.setLineDash([4, 4]);
-    ctx.beginPath();
-    ctx.moveTo(cx + cell / 2, oz);
-    ctx.lineTo(cx + cell / 2, oz + bd * cell);
-    ctx.moveTo(ox, cz + cell / 2);
-    ctx.lineTo(ox + bw * cell, cz + cell / 2);
-    ctx.stroke();
-    ctx.setLineDash([]);
-  }
-
-  layerMeta = { cell, ox, oz, bw, bd, cells: layer.cells || [] };
-  renderLayerLegend(layer.cells || []);
-
-  if (!(layer.cells || []).length) {
-    ctx.fillStyle = tc.text;
-    ctx.font = '13px "HarmonyOS Sans SC", "Microsoft YaHei UI", sans-serif';
-    ctx.textAlign = 'center';
-    ctx.fillText('该层全为空气', W / 2, H / 2);
-  }
+  document.getElementById('layer-legend').innerHTML = Array.from(counts.entries()).slice(0, 8).map(([id, cnt]) =>
+    `<span><i class="pl-sw" style="background:${getBlockHexColor(id) || '#64748b'}"></i>${esc(zhItemName(id))}×${cnt}</span>`
+  ).join('');
 }
 
 function initLayerHoverAndDrop() {
-  const cv = document.getElementById('layer-canvas');
+  const canvas = document.getElementById('layer-canvas');
   const tip = document.getElementById('layer-tooltip');
-  const readout = document.getElementById('layer-readout');
-  if (cv && tip) {
-    cv.addEventListener('mousemove', (e) => {
-      if (!layerMeta) return;
-      const rect = cv.getBoundingClientRect();
-      const mx = ((e.clientX - rect.left) / rect.width) * cv.width;
-      const my = ((e.clientY - rect.top) / rect.height) * cv.height;
-      const gx = Math.floor((mx - layerMeta.ox) / layerMeta.cell);
-      const gz = Math.floor((my - layerMeta.oz) / layerMeta.cell);
-      if (gx >= 0 && gx < layerMeta.bw && gz >= 0 && gz < layerMeta.bd) {
-        hoverCell = { gx, gz };
-        if (readout) {
-          readout.textContent = `X:${gx}  Z:${gz}`;
-          readout.classList.remove('hidden');
-        }
-        const hit = layerMeta.cells.find((c) => c[0] === gx && c[1] === gz);
-        if (hit) {
-          tip.textContent = `(${gx}, ${gz}) ${hit[3]}`;
-          tip.classList.remove('hidden');
-        } else {
-          tip.classList.add('hidden');
-        }
-      } else {
-        hoverCell = null;
-        tip.classList.add('hidden');
-        readout?.classList.add('hidden');
-      }
-      if (currentBp?.layer) drawLayerCanvas(currentBp.layer);
-    });
-    cv.addEventListener('mouseleave', () => {
-      hoverCell = null;
-      tip.classList.add('hidden');
-      readout?.classList.add('hidden');
-      if (currentBp?.layer) drawLayerCanvas(currentBp.layer);
-    });
-  }
-
+  const read = document.getElementById('layer-readout');
+  canvas?.addEventListener('pointermove', (e) => {
+    if (!layerMeta) return;
+    const rect = canvas.getBoundingClientRect();
+    const sx = (e.clientX - rect.left) * (canvas.width / rect.width);
+    const sy = (e.clientY - rect.top) * (canvas.height / rect.height);
+    const gx = Math.floor((sx - layerMeta.ox) / layerMeta.cell);
+    const gz = Math.floor((sy - layerMeta.oz) / layerMeta.cell);
+    if (gx >= 0 && gx < layerMeta.bw && gz >= 0 && gz < layerMeta.bd) {
+      read?.classList.remove('hidden');
+      if (read) read.textContent = `X:${gx} Z:${gz}`;
+      const hit = layerMeta.cells.find((c) => c.x === gx && c.z === gz);
+      if (hit && tip) {
+        tip.classList.remove('hidden');
+        tip.style.left = `${Math.min(rect.width - 120, e.clientX - rect.left + 12)}px`;
+        tip.style.top = `${Math.max(4, e.clientY - rect.top - 28)}px`;
+        tip.textContent = zhItemName(hit.id || hit.name || hit.block);
+      } else tip?.classList.add('hidden');
+    } else {
+      read?.classList.add('hidden'); tip?.classList.add('hidden');
+    }
+  });
+  canvas?.addEventListener('pointerleave', () => { read?.classList.add('hidden'); tip?.classList.add('hidden'); });
   const dz = document.getElementById('drop-zone');
-  if (dz) {
-    dz.addEventListener('dragover', (e) => { e.preventDefault(); dz.classList.add('drag'); });
-    dz.addEventListener('dragleave', () => dz.classList.remove('drag'));
-    dz.addEventListener('drop', (e) => {
-      e.preventDefault();
-      dz.classList.remove('drag');
-      if (e.dataTransfer?.files?.[0]) uploadSchematicFile(e.dataTransfer.files[0]);
-    });
-  }
+  dz?.addEventListener('dragover', (e) => { e.preventDefault(); });
+  dz?.addEventListener('drop', (e) => { e.preventDefault(); if (e.dataTransfer?.files?.[0]) uploadSchematicFile(e.dataTransfer.files[0]); });
 }
 
 async function uploadSchematicFile(file) {
   if (!file) return;
-  const lower = String(file.name || '').toLowerCase();
-  if (!lower.endsWith('.litematic') && !lower.endsWith('.schem')) {
-    return toast('仅支持 .litematic 或 .schem 投影文件', true);
-  }
   const buf = await file.arrayBuffer();
   const bytes = new Uint8Array(buf);
   let bin = '';
   for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
   try {
-    toast(`正在解析 ${file.name}…`);
-    const out = await api('/api/schematics/upload', {
-      method: 'POST',
-      body: JSON.stringify({ filename: file.name, content_b64: btoa(bin) }),
-    });
+    const out = await api('/api/schematics/upload', { method: 'POST', body: JSON.stringify({ filename: file.name, content_b64: btoa(bin) }) });
     toast(out.message || '上传成功');
     await loadSchematics(true);
     if (out.blueprint?.id) selectBlueprint(out.blueprint.source, out.blueprint.id);
-  } catch (e) {
-    toast('上传失败：' + e.message, true);
-  }
+  } catch (e) { toast('上传失败：' + e.message, true); }
 }
 
 async function generateAiBlueprint() {
   const inp = document.getElementById('nl-arch-input');
   const desc = inp.value.trim();
-  if (!desc) return toast('请先输入建筑描述', true);
-  const btn = document.getElementById('btn-nl-gen');
-  btn.disabled = true;
-  btn.textContent = '生成中…';
+  if (!desc) return toast('请输入建筑描述', true);
   try {
-    const out = await api('/api/schematics/generate', {
-      method: 'POST',
-      body: JSON.stringify({ description: desc }),
-    });
-    toast(out.message || '蓝图生成成功');
-    inp.value = '';
+    const out = await api('/api/schematics/generate', { method: 'POST', body: JSON.stringify({ description: desc }) });
+    toast(out.message || '生成成功'); inp.value = '';
     await loadSchematics(true);
     if (out.blueprint?.id) selectBlueprint(out.blueprint.source, out.blueprint.id);
-  } catch (e) {
-    toast('生成失败：' + e.message, true);
-  } finally {
-    btn.disabled = false;
-    btn.textContent = '生成';
-  }
+  } catch (e) { toast('生成失败：' + e.message, true); }
 }
 
 async function parseBilibiliBlueprint() {
@@ -1431,624 +1316,213 @@ async function parseBilibiliBlueprint() {
   const box = document.getElementById('bili-result');
   const diagBox = document.getElementById('bili-diag');
   const url = (inp?.value || '').trim();
-  if (!url) return toast('请先粘贴 B 站视频链接或 BV 号', true);
-  const btn = document.getElementById('btn-bili-parse');
-  btn.disabled = true;
-  btn.textContent = '解析中…';
-  if (box) {
-    box.classList.remove('hidden');
-    box.textContent = '正在使用 WBI 签名抓取简介、置顶评论与字幕…';
-  }
-  if (diagBox) {
-    diagBox.classList.add('hidden');
-    diagBox.textContent = '';
-  }
+  if (!url) return toast('请粘贴 B 站链接或 BV 号', true);
   try {
-    const out = await api('/api/schematics/bilibili', {
-      method: 'POST',
-      body: JSON.stringify({ url, allow_ai_draft: true }),
-    });
+    const out = await api('/api/schematics/bilibili', { method: 'POST', body: JSON.stringify({ url, allow_ai_draft: true }) });
     if (diagBox && Array.isArray(out.diagnostics) && out.diagnostics.length) {
-      diagBox.classList.remove('hidden');
-      diagBox.textContent = '⚠ 抓取诊断：' + out.diagnostics.join('；');
+      diagBox.classList.remove('hidden'); diagBox.textContent = '抓取诊断：' + out.diagnostics.join('；');
     }
-    if (out.channel === 'cloud_links' && Array.isArray(out.links)) {
-      if (box) {
-        box.replaceChildren();
-        const tip = document.createElement('div');
-        tip.textContent = out.message || '找到以下投影链接：';
-        box.appendChild(tip);
-        out.links.forEach((lk) => {
-          const row = document.createElement('div');
-          row.style.marginTop = '4px';
-          const a = document.createElement('a');
-          a.className = 'text-link';
-          a.href = lk.url;
-          a.target = '_blank';
-          a.rel = 'noopener noreferrer';
-          a.textContent = lk.host || lk.url;
-          row.appendChild(a);
-          if (lk.code) {
-            const sp = document.createElement('span');
-            sp.textContent = ` · 提取码: ${lk.code}`;
-            row.appendChild(sp);
-          }
-          box.appendChild(row);
-        });
-      }
-      toast('已提取 UP 主投影网盘链接！');
-    } else if (out.blueprint?.id) {
-      if (box) {
-        box.textContent = (out.warning || out.message || '已导入蓝图！') + (out.cover_used ? '（已结合视频封面视觉参考）' : '');
-      }
-      toast(out.message || '解析成功！');
-      await loadSchematics(true);
-      selectBlueprint(out.blueprint.source, out.blueprint.id);
-    } else if (box) {
-      box.textContent = out.message || out.error || '未找到投影';
-    }
-  } catch (e) {
-    if (box) box.textContent = '解析失败：' + e.message;
-    toast('解析失败：' + e.message, true);
-  } finally {
-    btn.disabled = false;
-    btn.textContent = '解析';
-  }
+    if (box) { box.classList.remove('hidden'); box.textContent = out.message || out.warning || '解析完成'; }
+    if (out.blueprint?.id) { await loadSchematics(true); selectBlueprint(out.blueprint.source, out.blueprint.id); }
+  } catch (e) { toast('解析失败：' + e.message, true); }
 }
 
 async function saveBilibiliCookie() {
-  const inp = document.getElementById('bili-cookie-input');
-  const val = (inp?.value || '').trim();
-  if (!val) return toast('请先粘贴 B 站 Cookie', true);
+  const val = (document.getElementById('bili-cookie-input')?.value || '').trim();
+  if (!val) return;
   try {
     await api('/api/config', { method: 'POST', body: JSON.stringify({ bilibili_cookie: val }) });
-    if (inp) inp.value = '';
-    toast('已加密保存 B 站 Cookie（界面仅显示脱敏状态）');
-    await refreshState();
-  } catch (e) {
-    toast(e.message, true);
-  }
+    document.getElementById('bili-cookie-input').value = '';
+    toast('已保存 Cookie'); await refreshState();
+  } catch (e) { toast(e.message, true); }
 }
 
 async function clearBilibiliCookie() {
-  try {
-    await api('/api/config', { method: 'POST', body: JSON.stringify({ clear_bilibili_cookie: true }) });
-    const inp = document.getElementById('bili-cookie-input');
-    if (inp) inp.value = '';
-    toast('已清除 B 站 Cookie');
-    await refreshState();
-  } catch (e) {
-    toast(e.message, true);
-  }
-}
-
-async function applyPreset(presetId) {
-  try {
-    const out = await api('/api/preset', { method: 'POST', body: JSON.stringify({ preset: presetId }) });
-    toast(out.message || '已切换场景预设');
-    formHydrated = false;
-    await refreshState();
-  } catch (e) {
-    toast(e.message, true);
-  }
-}
-
-function drawRadar(radar, inDeepDark, connected) {
-  const canvas = document.getElementById('radar-canvas');
-  if (!canvas) return;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return;
-  const W = canvas.width;
-  const H = canvas.height;
-  const cx = W / 2;
-  const cy = H / 2;
-  const R = Math.min(cx, cy) - 10;
-  const range = Number(radar?.range || 24);
-  const scale = R / range;
-  const tc = getThemeColors();
-  const cs = getComputedStyle(document.documentElement);
-  const accent = cs.getPropertyValue('--accent').trim() || '#34f5c5';
-  const accent2 = cs.getPropertyValue('--accent-2').trim() || '#5ce1ff';
-  const warn = '#f59e0b';
-  const danger = '#fb7185';
-  const villagerCol = '#a78bfa';
-
-  ctx.clearRect(0, 0, W, H);
-  ctx.fillStyle = tc.canvasBg;
-  ctx.fillRect(0, 0, W, H);
-
-  // Concentric range rings (8m / 16m / 24m)
-  [1 / 3, 2 / 3, 1].forEach((frac) => {
-    ctx.beginPath();
-    ctx.arc(cx, cy, R * frac, 0, Math.PI * 2);
-    ctx.strokeStyle = inDeepDark ? 'rgba(251,113,133,0.38)' : tc.grid;
-    ctx.lineWidth = frac === 1 ? 1.4 : 1;
-    ctx.stroke();
-  });
-
-  // Crosshairs
-  ctx.strokeStyle = tc.grid;
-  ctx.lineWidth = 1;
-  ctx.beginPath();
-  ctx.moveTo(cx - R, cy); ctx.lineTo(cx + R, cy);
-  ctx.moveTo(cx, cy - R); ctx.lineTo(cx, cy + R);
-  ctx.stroke();
-
-  // Cardinal ticks
-  ctx.fillStyle = tc.text;
-  ctx.font = 'bold 9.5px "JetBrains Mono", Consolas, monospace';
-  ctx.textAlign = 'center';
-  ctx.fillText('N', cx, 11);
-  ctx.fillText('S', cx, H - 3);
-  ctx.fillText('W', 6, cy + 3);
-  ctx.fillText('E', W - 6, cy + 3);
-
-  const rangePill = document.getElementById('radar-range-pill');
-  if (rangePill) {
-    rangePill.textContent = inDeepDark ? '⚠ 深暗避险' : (connected ? `${range}m 实时` : '离线预览');
-    rangePill.className = 'pill mono ' + (inDeepDark ? 'err' : (connected ? 'ok' : 'soft'));
-  }
-
-  if (!connected) {
-    ctx.fillStyle = tc.text;
-    ctx.globalAlpha = 0.72;
-    ctx.font = '600 11px sans-serif';
-    ctx.fillText('连接伙伴后显示实时态势', cx, cy + 28);
-    ctx.globalAlpha = 1;
-  }
-
-  // Bot heading cone & center dot
-  const yaw = Number(radar?.yaw || 0);
-  const headingAngle = -yaw - Math.PI / 2;
-  ctx.beginPath();
-  ctx.moveTo(cx, cy);
-  ctx.arc(cx, cy, R * 0.42, headingAngle - 0.36, headingAngle + 0.36);
-  ctx.closePath();
-  ctx.fillStyle = inDeepDark ? 'rgba(251,113,133,0.16)' : 'rgba(52,245,197,0.14)';
-  ctx.fill();
-
-  // Static points: chests & waypoints
-  for (const pt of (radar?.points || [])) {
-    const px = cx + Number(pt.dx || 0) * scale;
-    const py = cy + Number(pt.dz || 0) * scale;
-    if (Math.hypot(px - cx, py - cy) > R - 3) continue;
-    if (pt.kind === 'chest') {
-      ctx.fillStyle = warn;
-      ctx.fillRect(px - 3, py - 3, 6, 6);
-    } else {
-      ctx.strokeStyle = accent2;
-      ctx.lineWidth = 1.6;
-      ctx.beginPath();
-      ctx.moveTo(px, py - 4); ctx.lineTo(px + 4, py); ctx.lineTo(px, py + 4); ctx.lineTo(px - 4, py);
-      ctx.closePath();
-      ctx.stroke();
-    }
-  }
-
-  // Dynamic entities
-  for (const ent of (radar?.entities || [])) {
-    const ex = cx + Number(ent.dx || 0) * scale;
-    const ey = cy + Number(ent.dz || 0) * scale;
-    if (Math.hypot(ex - cx, ey - cy) > R - 3) continue;
-    ctx.beginPath();
-    if (ent.kind === 'warden') {
-      ctx.arc(ex, ey, 6, 0, Math.PI * 2);
-      ctx.fillStyle = '#ef4444';
-      ctx.fill();
-      ctx.strokeStyle = '#fecaca';
-      ctx.lineWidth = 1.5;
-      ctx.stroke();
-    } else if (ent.kind === 'owner') {
-      ctx.arc(ex, ey, 4.5, 0, Math.PI * 2);
-      ctx.fillStyle = accent2;
-      ctx.fill();
-    } else if (ent.kind === 'hostile') {
-      ctx.arc(ex, ey, 3.6, 0, Math.PI * 2);
-      ctx.fillStyle = danger;
-      ctx.fill();
-    } else if (ent.kind === 'villager') {
-      ctx.arc(ex, ey, 3.6, 0, Math.PI * 2);
-      ctx.fillStyle = villagerCol;
-      ctx.fill();
-    } else if (ent.kind === 'player') {
-      ctx.arc(ex, ey, 3.8, 0, Math.PI * 2);
-      ctx.fillStyle = '#38bdf8';
-      ctx.fill();
-    } else {
-      ctx.arc(ex, ey, 2.2, 0, Math.PI * 2);
-      ctx.fillStyle = tc.text;
-      ctx.globalAlpha = 0.65;
-      ctx.fill();
-      ctx.globalAlpha = 1;
-    }
-  }
-
-  // Center marker (Xiaoyi)
-  ctx.beginPath();
-  ctx.arc(cx, cy, 4, 0, Math.PI * 2);
-  ctx.fillStyle = accent;
-  ctx.fill();
+  try { await api('/api/config', { method: 'POST', body: JSON.stringify({ clear_bilibili_cookie: true }) }); toast('已清除 Cookie'); await refreshState(); }
+  catch (e) { toast(e.message, true); }
 }
 
 async function startBuildCurrent() {
-  if (!currentBp) return toast('请先选择要建造的蓝图', true);
-  const anchor = document.getElementById('bld-anchor').value;
-  const mode = document.getElementById('bld-mode').value;
-  const consumeMaterials = document.getElementById('bld-consume').checked;
-  const delayMs = Number(document.getElementById('bld-speed').value || 120);
-  const origin = {
-    x: Number(document.getElementById('bld-x').value || 0),
-    y: Number(document.getElementById('bld-y').value || 64),
-    z: Number(document.getElementById('bld-z').value || 0),
-  };
+  if (!currentBp) return toast('请先选择蓝图', true);
   try {
     const out = await api('/api/build/start', {
       method: 'POST',
       body: JSON.stringify({
-        source: currentBp.source,
-        id: currentBp.id,
-        rotation: currentBp.rotation,
-        anchor,
-        origin,
-        mode,
-        consumeMaterials,
-        delayMs,
+        source: currentBp.source, id: currentBp.id, rotation: currentBp.rotation,
+        anchor: document.getElementById('bld-anchor').value,
+        origin: { x: Number(document.getElementById('bld-x').value || 0), y: Number(document.getElementById('bld-y').value || 64), z: Number(document.getElementById('bld-z').value || 0) },
+        mode: document.getElementById('bld-mode').value,
+        consumeMaterials: document.getElementById('bld-consume').checked,
+        delayMs: Number(document.getElementById('bld-speed').value || 120),
       }),
     });
-    toast(out.message || '已下发建造任务');
-    await refreshState();
-  } catch (e) {
-    toast(e.message, true);
-  }
+    toast(out.message || '已下发建造'); await refreshState();
+  } catch (e) { toast(e.message, true); }
 }
 
-async function buildCmd(cmd) {
-  try {
-    const out = await api(`/api/build/${cmd}`, { method: 'POST', body: '{}' });
-    toast(out.message || '已执行');
-    await refreshState();
-  } catch (e) {
-    toast(e.message, true);
-  }
-}
+async function buildCmd(cmd) { try { const out = await api(`/api/build/${cmd}`, { method: 'POST', body: '{}' }); toast(out.message || '已执行'); await refreshState(); } catch (e) { toast(e.message, true); } }
+async function resumeBuildCheckpoint() { try { const out = await api('/api/build/resume_checkpoint', { method: 'POST', body: '{}' }); toast(out.message || '已恢复建造'); await refreshState(); } catch (e) { toast(e.message, true); } }
 
-async function resumeBuildCheckpoint() {
-  try {
-    const out = await api('/api/build/resume_checkpoint', { method: 'POST', body: '{}' });
-    toast(out.message || '已从断点恢复建造');
-    await refreshState();
-  } catch (e) {
-    toast(e.message, true);
-  }
-}
+// ==================== Action Helpers ====================
 
-// ==================== Actions & v4.0 Endpoints ====================
-
-async function refreshState() {
-  try {
-    const s = await api('/api/state');
-    renderState(s);
-  } catch {
-    // quiet retry
-  }
-}
-
-async function sendCmd(action, extra = {}) {
-  try {
-    const out = await api('/api/command', { method: 'POST', body: JSON.stringify({ action, ...extra }) });
-    if (out.message) toast(out.message);
-    await refreshState();
-  } catch (e) {
-    toast(e.message, true);
-  }
-}
-
+async function refreshState() { try { renderState(await api('/api/state')); } catch {} }
+async function sendCmd(action, extra = {}) { try { const out = await api('/api/command', { method: 'POST', body: JSON.stringify({ action, ...extra }) }); if (out.message) toast(out.message); await refreshState(); } catch (e) { toast(e.message, true); } }
 async function sendChatInput() {
   const inp = document.getElementById('chat-input');
-  const txt = inp.value.trim();
-  if (!txt) return;
+  const text = (inp?.value || '').trim();
+  if (!text) return;
   inp.value = '';
-  await sendCmd('send_chat', { text: txt });
+  await sendCmd('send_chat', { text });
 }
-
+async function sendQuickPrompt(text) { await sendCmd('send_chat', { text }); }
 async function toggleBotConnect() {
-  const connectedOrRunning = Boolean(stateCache?.bot?.connected || stateCache?.bot?.running);
-  try {
-    if (connectedOrRunning) {
-      await api('/api/bot/disconnect', { method: 'POST', body: '{}' });
-      toast('已断开实体伙伴');
-    } else {
-      const out = await api('/api/bot/connect', { method: 'POST', body: '{}' });
-      toast(out.message || '正在连接实体伙伴…');
-    }
-    await refreshState();
-  } catch (e) {
-    toast(e.message, true);
-  }
+  const connected = Boolean(stateCache?.bot?.connected);
+  try { await api(connected ? '/api/bot/disconnect' : '/api/bot/connect', { method: 'POST', body: '{}' }); await refreshState(); }
+  catch (e) { toast(e.message, true); }
 }
-
-async function botAction(payload) {
-  try {
-    const out = await api('/api/bot/action', { method: 'POST', body: JSON.stringify(payload) });
-    if (out.message) toast(out.message);
-    await refreshState();
-  } catch (e) {
-    toast(e.message, true);
-  }
-}
-
-function triggerEmote(target, pose) {
-  setStagePose(pose || 'cheer', 2800);
-  botAction({ action: 'emote', target });
-}
-
-function runWorkflow(planId, label) {
-  toast(`已启动流程：${label}`);
-  botAction({ action: 'plan', target: planId });
-}
-
+async function botAction(payload) { try { const out = await api('/api/bot/action', { method: 'POST', body: JSON.stringify(payload) }); toast(out.message || '已执行'); await refreshState(); } catch (e) { toast(e.message, true); } }
+async function triggerEmote(target, pose) { setStagePose(pose || 'wave', 2200); await botAction({ action: 'emote', target }); }
+async function runWorkflow(planId, label) { await botAction({ action: 'plan', target: planId, name: label }); }
+async function applyPreset(presetId) { try { const out = await api('/api/preset', { method: 'POST', body: JSON.stringify({ preset: presetId }) }); toast(out.message || '已切换预设'); await refreshState(); } catch (e) { toast(e.message, true); } }
 async function addMemoryNote() {
-  const inp = document.getElementById('mem-text');
-  const tag = document.getElementById('mem-tag').value || '备注';
-  const text = inp.value.trim();
-  if (!text) return toast('请输入要记住的内容', true);
-  try {
-    await api('/api/memory', { method: 'POST', body: JSON.stringify({ op: 'add', text, tag }) });
-    inp.value = '';
-    toast('已写入长期记忆');
-    await refreshState();
-  } catch (e) {
-    toast(e.message, true);
-  }
+  const inp = document.getElementById('mem-text'), tag = document.getElementById('mem-tag').value;
+  if (!inp.value.trim()) return;
+  try { await api('/api/memory', { method: 'POST', body: JSON.stringify({ op: 'add', text: inp.value.trim(), tag }) }); inp.value = ''; await refreshState(); } catch (e) { toast(e.message, true); }
 }
-
-async function deleteMemoryNote(id) {
-  try {
-    await api('/api/memory', { method: 'POST', body: JSON.stringify({ op: 'delete', id }) });
-    toast('已删除记忆便签');
-    await refreshState();
-  } catch (e) {
-    toast(e.message, true);
-  }
-}
-
+async function deleteMemoryNote(id) { try { await api('/api/memory', { method: 'POST', body: JSON.stringify({ op: 'delete', id }) }); await refreshState(); } catch {} }
 async function addWaypoint() {
   const name = document.getElementById('wp-name').value.trim();
-  const x = Number(document.getElementById('wp-x').value);
-  const y = Number(document.getElementById('wp-y').value);
-  const z = Number(document.getElementById('wp-z').value);
-  const dimension = document.getElementById('wp-dim').value || 'overworld';
-  if (!name) return toast('请填写传送点名称', true);
+  if (!name) return;
   try {
-    await api('/api/waypoints', { method: 'POST', body: JSON.stringify({ op: 'set', name, x, y, z, dimension }) });
-    document.getElementById('wp-name').value = '';
-    document.getElementById('wp-add-form').classList.add('hidden');
-    toast(`已保存传送点「${name}」`);
+    await api('/api/waypoints', { method: 'POST', body: JSON.stringify({ op: 'add', name, x: Number(document.getElementById('wp-x').value || 0), y: Number(document.getElementById('wp-y').value || 64), z: Number(document.getElementById('wp-z').value || 0), dimension: document.getElementById('wp-dim').value }) });
+    document.getElementById('wp-name').value = ''; toggleWpForm(); await refreshState();
+  } catch (e) { toast(e.message, true); }
+}
+async function goWaypoint(name) { await api('/api/waypoints', { method: 'POST', body: JSON.stringify({ op: 'go', name }) }).catch(() => {}); }
+async function deleteWaypoint(name) { await api('/api/waypoints', { method: 'POST', body: JSON.stringify({ op: 'delete', name }) }).catch(() => {}); await refreshState(); }
+async function setCompanionMode(mode) { await botAction({ action: 'set_mode', target: mode }); }
+async function setVoiceSfxMode(mode) { await api('/api/config', { method: 'POST', body: JSON.stringify({ voice_sfx_mode: mode }) }); toast('播报风格已更新'); await refreshState(); }
+async function switchSkin(variant) { render3DSkin(variant); await api('/api/skin/switch', { method: 'POST', body: JSON.stringify({ variant }) }).catch(() => {}); }
+async function setVisionMode(mode) { await api('/api/config', { method: 'POST', body: JSON.stringify({ vision_mode: mode }) }); toast('看屏模式已更新'); await refreshState(); }
+async function setQuotaSaverMode(mode) { await api('/api/config', { method: 'POST', body: JSON.stringify({ quota_saver_mode: mode }) }); toast('省流策略已更新'); await refreshState(); }
+async function applyDetectedLanPort() { if (!stateCache?.detected_lan_port) return; document.getElementById('cfg-bot-port').value = String(stateCache.detected_lan_port); await saveBotConfig(); }
+
+async function saveV6BrainOptions() {
+  try {
+    await api('/api/config', {
+      method: 'POST',
+      body: JSON.stringify({
+        agent_loop_enabled: document.getElementById('cfg-agent-loop').checked,
+        agent_loop_max_steps: Number(document.getElementById('cfg-loop-steps').value || 3),
+        voice_trigger_mode: document.getElementById('cfg-voice-trigger').value,
+        wake_words: document.getElementById('cfg-wake-words').value.trim(),
+        ptt_key: document.getElementById('cfg-ptt-key').value,
+      }),
+    });
+    toast('闭环与语音触发设置已生效');
     await refreshState();
-  } catch (e) {
-    toast(e.message, true);
-  }
-}
-
-async function goWaypoint(name) {
-  try {
-    const out = await api('/api/waypoints', { method: 'POST', body: JSON.stringify({ op: 'go', name }) });
-    toast(out.message || `正在前往「${name}」`);
-    await refreshState();
-  } catch {
-    botAction({ action: 'goto_waypoint', target: name });
-  }
-}
-
-async function deleteWaypoint(name) {
-  try {
-    await api('/api/waypoints', { method: 'POST', body: JSON.stringify({ op: 'delete', name }) });
-    toast(`已删除「${name}」`);
-    await refreshState();
-  } catch (e) {
-    toast(e.message, true);
-  }
-}
-
-async function setCompanionMode(mode) {
-  try {
-    await api('/api/config', { method: 'POST', body: JSON.stringify({ companion_mode: mode }) });
-    await botAction({ action: 'set_mode', target: mode });
-    toast(`已切换陪伴模式：${MODE_LABELS[mode] || mode}`);
-  } catch (e) {
-    toast(e.message, true);
-  }
-}
-
-async function setVoiceSfxMode(mode) {
-  try {
-    await api('/api/config', { method: 'POST', body: JSON.stringify({ voice_sfx_mode: mode }) });
-    const lbl = { edge_tts: 'Edge-TTS 语音', animalese: '森语气泡音效', silent: '纯字幕静音' }[mode] || mode;
-    toast(`已切换播报模式：${lbl}`);
-    await refreshState();
-  } catch (e) {
-    toast(e.message, true);
-  }
-}
-
-async function switchSkin(variant) {
-  try {
-    const out = await api('/api/skin/switch', { method: 'POST', body: JSON.stringify({ variant }) });
-    toast(out.message || '已切换外观');
-    await refreshState();
-  } catch (e) {
-    toast(e.message, true);
-  }
-}
-
-async function setVisionMode(mode) {
-  try {
-    await api('/api/config', { method: 'POST', body: JSON.stringify({ vision_mode: mode }) });
-    toast('已切换看屏策略');
-    await refreshState();
-  } catch (e) {
-    toast(e.message, true);
-  }
-}
-
-async function setQuotaSaverMode(mode) {
-  try {
-    await api('/api/config', { method: 'POST', body: JSON.stringify({ quota_saver_mode: mode }) });
-    toast('已切换 AGY 额度省流策略');
-    await refreshState();
-  } catch (e) {
-    toast(e.message, true);
-  }
-}
-
-function applyDetectedLanPort() {
-  if (!stateCache?.detected_lan_port) return;
-  document.getElementById('cfg-bot-port').value = String(stateCache.detected_lan_port);
-  saveBotConfig();
+  } catch (e) { toast(e.message, true); }
 }
 
 async function saveBrainConfig() {
-  const payload = {
-    model: document.getElementById('cfg-model').value,
-    effort: document.getElementById('cfg-effort').value,
-    proactive_interval_sec: Number(document.getElementById('cfg-interval').value),
-    persona: document.getElementById('cfg-persona').value,
-    voice: document.getElementById('cfg-voice').value,
-    proactive_enabled: document.getElementById('cfg-proactive').checked,
-    local_event_chatter: document.getElementById('cfg-local-chatter').checked,
-  };
   try {
-    await api('/api/config', { method: 'POST', body: JSON.stringify(payload) });
-    toast('大脑与声线配置已保存');
-    await refreshState();
-  } catch (e) {
-    toast(e.message, true);
-  }
-}
-
-function collectFallbackPayload() {
-  const providers = {};
-  document.querySelectorAll('.fb-row').forEach((row) => {
-    const k = row.dataset.fb;
-    providers[k] = {
-      enabled: row.querySelector('.fb-en').checked,
-      base_url: row.querySelector('.fb-url').value.trim(),
-      model: row.querySelector('.fb-model').value.trim(),
-      api_key: row.querySelector('.fb-key').value.trim(),
-    };
-  });
-  return {
-    fallback_enabled: document.getElementById('cfg-fb-enabled').checked,
-    fallback_providers: providers,
-  };
+    await api('/api/config', {
+      method: 'POST',
+      body: JSON.stringify({
+        model: document.getElementById('cfg-model').value,
+        effort: document.getElementById('cfg-effort').value,
+        proactive_interval_sec: Number(document.getElementById('cfg-interval').value),
+        persona: document.getElementById('cfg-persona').value,
+        voice: document.getElementById('cfg-voice').value,
+        proactive_enabled: document.getElementById('cfg-proactive').checked,
+        local_event_chatter: document.getElementById('cfg-local-chatter').checked,
+      }),
+    });
+    toast('大脑与声线已保存'); await refreshState();
+  } catch (e) { toast(e.message, true); }
 }
 
 async function saveFallbackConfig() {
-  try {
-    await api('/api/config', { method: 'POST', body: JSON.stringify(collectFallbackPayload()) });
-    toast('备用 API 配置已保存');
-    const s = await api('/api/state');
-    stateCache = s;
-    if (s.config) renderFallbackList(s.config);
-  } catch (e) {
-    toast(e.message, true);
-  }
+  const providers = {};
+  document.querySelectorAll('.fb-row').forEach((row) => {
+    const k = row.dataset.fb;
+    providers[k] = { enabled: row.querySelector('.fb-en').checked, base_url: row.querySelector('.fb-url').value.trim(), model: row.querySelector('.fb-model').value.trim(), api_key: row.querySelector('.fb-key').value.trim() };
+  });
+  try { await api('/api/config', { method: 'POST', body: JSON.stringify({ fallback_enabled: document.getElementById('cfg-fb-enabled').checked, fallback_providers: providers }) }); toast('备用 API 已保存'); await refreshState(); }
+  catch (e) { toast(e.message, true); }
 }
 
 async function testFallback(key) {
   const row = document.querySelector(`.fb-row[data-fb="${CSS.escape(key)}"]`);
   if (!row) return;
-  const payload = {
-    provider: key,
-    base_url: row.querySelector('.fb-url').value.trim(),
-    model: row.querySelector('.fb-model').value.trim(),
-    api_key: row.querySelector('.fb-key').value.trim(),
-  };
   try {
-    toast(`正在测速 ${key}…`);
-    const out = await api('/api/fallback/test', { method: 'POST', body: JSON.stringify(payload) });
+    const out = await api('/api/fallback/test', { method: 'POST', body: JSON.stringify({ provider: key, base_url: row.querySelector('.fb-url').value.trim(), model: row.querySelector('.fb-model').value.trim(), api_key: row.querySelector('.fb-key').value.trim() }) });
     fbResults[key] = out;
-    if (out.ok) toast(`${key} 测速成功：${out.latency_ms}ms`);
-    else toast(`${key} 测速失败：${out.error}`, true);
+    toast(out.ok ? `${key} 测速 ${out.latency_ms}ms` : `${key} 失败：${out.error}`, !out.ok);
     if (stateCache?.config) renderFallbackList(stateCache.config);
-  } catch (e) {
-    toast(e.message, true);
-  }
+  } catch (e) { toast(e.message, true); }
 }
 
 async function saveBotConfig() {
-  const payload = {
-    bot_host: document.getElementById('cfg-bot-host').value.trim(),
-    bot_port: Number(document.getElementById('cfg-bot-port').value || 25565),
-    bot_username: document.getElementById('cfg-bot-user').value.trim() || 'Xiaoyi',
-    bot_owner: document.getElementById('cfg-bot-owner').value.trim(),
-    bot_bridge_mode: document.getElementById('cfg-bot-bridge').value,
-    bot_bridge_port: Number(document.getElementById('cfg-bot-bridge-port').value || 25566),
-    survival_reflexes: document.getElementById('cfg-survival-reflexes').checked,
-    bot_guard_enabled: document.getElementById('cfg-bot-guard').checked,
-    bot_auto_torch: document.getElementById('cfg-bot-torch').checked,
-    bot_auto_sleep: document.getElementById('cfg-bot-sleep').checked,
-    bot_auto_eat: document.getElementById('cfg-bot-eat').checked,
-    bot_chat_reply: document.getElementById('cfg-bot-chat').checked,
-    cpm_emotes_enabled: document.getElementById('cfg-cpm-emotes').checked,
-    hud_enabled: document.getElementById('cfg-hud-enabled').checked,
-    open_panel_on_start: document.getElementById('cfg-open-panel').checked,
-    start_muted: document.getElementById('cfg-start-muted').checked,
-  };
   try {
-    await api('/api/config', { method: 'POST', body: JSON.stringify(payload) });
-    toast('联机与守护开关已保存');
-    await refreshState();
-  } catch (e) {
-    toast(e.message, true);
-  }
+    await api('/api/config', {
+      method: 'POST',
+      body: JSON.stringify({
+        bot_host: document.getElementById('cfg-bot-host').value.trim(),
+        bot_port: Number(document.getElementById('cfg-bot-port').value || 25565),
+        bot_username: document.getElementById('cfg-bot-user').value.trim() || 'Xiaoyi',
+        bot_owner: document.getElementById('cfg-bot-owner').value.trim(),
+        bot_bridge_mode: document.getElementById('cfg-bot-bridge').value,
+        bot_bridge_port: Number(document.getElementById('cfg-bot-bridge-port').value || 25566),
+        survival_reflexes: document.getElementById('cfg-survival-reflexes').checked,
+        auto_corpse_run: document.getElementById('cfg-auto-corpse-run').checked,
+        bot_guard_enabled: document.getElementById('cfg-bot-guard').checked,
+        bot_auto_torch: document.getElementById('cfg-bot-torch').checked,
+        bot_auto_sleep: document.getElementById('cfg-bot-sleep').checked,
+        bot_auto_eat: document.getElementById('cfg-bot-eat').checked,
+        bot_chat_reply: document.getElementById('cfg-bot-chat').checked,
+        cpm_emotes_enabled: document.getElementById('cfg-cpm-emotes').checked,
+        hud_enabled: document.getElementById('cfg-hud-enabled').checked,
+        open_panel_on_start: document.getElementById('cfg-open-panel').checked,
+        start_muted: document.getElementById('cfg-start-muted').checked,
+      }),
+    });
+    toast('联机与守护开关已保存'); await refreshState();
+  } catch (e) { toast(e.message, true); }
 }
 
 async function setupComponent(kind) {
-  try {
-    toast(kind === 'cpm' ? '正在检查 / 安装 CPM 26.2…' : '正在检查 / 下载 ViaProxy 3.5.1…');
-    const out = await api(`/api/setup/${kind}`, { method: 'POST', body: '{}' });
-    toast(out.message || '安装完成');
-    await refreshState();
-  } catch (e) {
-    toast(e.message, true);
-  }
+  try { const out = await api(`/api/setup/${kind}`, { method: 'POST', body: '{}' }); toast(out.message || '安装完成'); await refreshState(); }
+  catch (e) { toast(e.message, true); }
 }
 
-// ==================== Delegated Event Binding (XSS-safe!) ====================
+// ==================== Delegated Events & Safe Image Fallback ====================
 
 function initDelegatedEvents() {
+  // Replace missing MC pixel icons cleanly without inline JS attributes
+  document.addEventListener('error', (e) => {
+    const img = e.target;
+    if (img && img.tagName === 'IMG' && img.classList.contains('mc-px-icon')) {
+      const span = document.createElement('span');
+      span.className = 'inv-fallback-txt';
+      span.textContent = img.dataset.fallback || '?';
+      img.replaceWith(span);
+    }
+  }, true);
+
   document.addEventListener('click', (e) => {
     const bpBtn = e.target.closest('[data-bp-id][data-bp-source]');
-    if (bpBtn) {
-      selectBlueprint(bpBtn.dataset.bpSource, bpBtn.dataset.bpId);
-      return;
-    }
+    if (bpBtn) { selectBlueprint(bpBtn.dataset.bpSource, bpBtn.dataset.bpId); return; }
     const fbBtn = e.target.closest('[data-fb-test]');
-    if (fbBtn) {
-      testFallback(fbBtn.dataset.fbTest);
-      return;
-    }
+    if (fbBtn) { testFallback(fbBtn.dataset.fbTest); return; }
     const wpDel = e.target.closest('[data-wp-del]');
-    if (wpDel) {
-      e.stopPropagation();
-      deleteWaypoint(wpDel.dataset.wpDel);
-      return;
-    }
+    if (wpDel) { e.stopPropagation(); deleteWaypoint(wpDel.dataset.wpDel); return; }
     const wpGo = e.target.closest('[data-wp-go]');
-    if (wpGo) {
-      goWaypoint(wpGo.dataset.wpGo);
-      return;
-    }
+    if (wpGo) { goWaypoint(wpGo.dataset.wpGo); return; }
     const memDel = e.target.closest('[data-mem-del]');
-    if (memDel) {
-      deleteMemoryNote(memDel.dataset.memDel);
-      return;
-    }
+    if (memDel) { deleteMemoryNote(memDel.dataset.memDel); return; }
     const craftBtn = e.target.closest('[data-craft-id]');
-    if (craftBtn) {
-      botAction({ action: 'recursive_craft', target: craftBtn.dataset.craftId, count: 1 });
-    }
+    if (craftBtn) { botAction({ action: 'recursive_craft', target: craftBtn.dataset.craftId, count: 1 }); }
   });
 }
 
@@ -2057,10 +1531,9 @@ function initDelegatedEvents() {
 (async () => {
   const params = new URLSearchParams(location.search);
   const qTheme = params.get('theme');
-  let initialTheme = 'mint';
-  if (VALID_THEMES.has(qTheme)) {
-    initialTheme = qTheme;
-  } else {
+  let initialTheme = 'slate';
+  if (VALID_THEMES.has(qTheme)) initialTheme = qTheme;
+  else {
     try {
       const saved = localStorage.getItem('mc_agy_theme');
       if (VALID_THEMES.has(saved)) initialTheme = saved;
@@ -2071,14 +1544,15 @@ function initDelegatedEvents() {
   initDelegatedEvents();
   initStageDrag();
   initLayerHoverAndDrop();
+  document.getElementById('btn-autospin')?.classList.toggle('active', rigState.autoSpin);
   render3DSkin('mint_3d');
 
   const reqTab = params.get('tab');
   if (reqTab) switchTab(reqTab);
+  const reqDeck = params.get('deck');
+  if (reqDeck) switchDeckTab(reqDeck);
 
-  try {
-    itemsZh = await api('/api/items_zh');
-  } catch {}
+  try { itemsZh = await api('/api/items_zh'); } catch {}
   await refreshState();
   setInterval(refreshState, 1800);
 })();

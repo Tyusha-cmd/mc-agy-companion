@@ -160,6 +160,26 @@ VOICE_SFX_MODES: dict[str, str] = {
     "silent": "纯字幕静音",
 }
 
+VOICE_TRIGGER_MODES: dict[str, str] = {
+    "continuous": "持续收音",
+    "wake_word": "唤醒词触发",
+    "ptt": "按键说话 (PTT)",
+}
+
+PTT_KEYS: dict[str, str] = {
+    "ralt": "右 Alt",
+    "f8": "F8 键",
+    "caps": "CapsLock",
+    "xbutton1": "鼠标侧键1",
+}
+
+PANEL_THEMES: dict[str, str] = {
+    "slate": "曜黑工作台",
+    "sakura": "樱雾奶白",
+    "nebula": "星夜曜紫",
+    "mint": "星雾薄荷",
+}
+
 QUOTA_SAVER_MODES: dict[str, str] = {
     "balanced": "均衡省流",
     "eco": "极限省流",
@@ -342,6 +362,14 @@ class CompanionConfig:
     build_mode: str = "precise"  # "precise" | "survival"
     build_consume_materials: bool = True
     build_step_delay_ms: int = 120
+    # v6.0: Helium closed-loop agent, voice wake-word/PTT, corpse recovery & theme
+    agent_loop_enabled: bool = True
+    agent_loop_max_steps: int = 3
+    voice_trigger_mode: str = "continuous"  # "continuous" | "wake_word" | "ptt"
+    wake_words: str = "晓伊,小伊,小艺,xiaoyi"
+    ptt_key: str = "ralt"  # "ralt" | "f8" | "caps" | "xbutton1"
+    auto_corpse_run: bool = False
+    panel_theme: str = "slate"  # "slate" | "sakura" | "nebula" | "mint"
     fallback_enabled: bool = False
     fallback_order: list[str] = field(default_factory=lambda: ["deepseek", "glm", "gemini", "custom"])
     fallback_providers: dict[str, dict[str, Any]] = field(default_factory=default_fallback_providers)
@@ -454,6 +482,21 @@ def _validate_merged_dict(merged: dict[str, Any]) -> dict[str, Any]:
         merged["build_step_delay_ms"] = max(40, min(600, int(merged.get("build_step_delay_ms", 120))))
     except Exception:
         merged["build_step_delay_ms"] = 120
+
+    merged["agent_loop_enabled"] = bool(merged.get("agent_loop_enabled", True))
+    try:
+        merged["agent_loop_max_steps"] = max(1, min(5, int(merged.get("agent_loop_max_steps", 3))))
+    except Exception:
+        merged["agent_loop_max_steps"] = 3
+
+    vt = str(merged.get("voice_trigger_mode") or "continuous").lower().strip()
+    merged["voice_trigger_mode"] = vt if vt in VOICE_TRIGGER_MODES else "continuous"
+    merged["wake_words"] = str(merged.get("wake_words") or "晓伊,小伊,小艺,xiaoyi").strip()[:160]
+    pk = str(merged.get("ptt_key") or "ralt").lower().strip()
+    merged["ptt_key"] = pk if pk in PTT_KEYS else "ralt"
+    merged["auto_corpse_run"] = bool(merged.get("auto_corpse_run", False))
+    pt = str(merged.get("panel_theme") or "slate").lower().strip()
+    merged["panel_theme"] = pt if pt in PANEL_THEMES else "slate"
 
     br = str(merged.get("bot_bridge_mode") or "viaproxy").lower().strip()
     merged["bot_bridge_mode"] = br if br in ("viaproxy", "direct") else "viaproxy"

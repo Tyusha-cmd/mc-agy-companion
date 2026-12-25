@@ -35,8 +35,10 @@ export class BotStateStore {
       skinVariant: String(config.skinVariant || 'mint_3d'),
       cpmEmotesEnabled: Boolean(config.cpmEmotesEnabled ?? true),
       survivalReflexes: Boolean(config.survivalReflexes ?? true),
+      autoCorpseRun: Boolean(config.autoCorpseRun ?? false),
       companionMode: VALID_COMPANION_MODES.has(modeRaw) ? modeRaw : 'follow',
     };
+    this.lastDeathPos = null; // v6.0: { x, y, z, dimension, at }
     this.activeTask = null; // { name, detail, startedAt }
     this.taskSteps = [];    // [{ text, status: 'done'|'active'|'pending' }]
     this.planSteps = [];    // [{ id, action, args, title, status, retries, max_retries, error }]
@@ -70,6 +72,7 @@ export class BotStateStore {
       shieldBreaks: 0,
       activeTactic: '',
       targetName: '',
+      lastAttacker: '',
     };
     this.mood = {
       mood: 'cheerful', // cheerful | focused | worried | sleepy | proud
@@ -344,6 +347,8 @@ export class BotStateStore {
       mood: { ...this.mood },
       scannedChests: this.scannedChests.slice(-60),
       waypoints: Array.from(this.waypoints.values()),
+      lastDeathPos: this.lastDeathPos,
+      autoCorpseRun: Boolean(this.config.autoCorpseRun),
       lastError: this.lastError,
       lastEventId: this.nextEventId - 1,
     };

@@ -1,7 +1,9 @@
-"""Offline CPU Chinese STT (Sherpa-ONNX SenseVoice-Small INT8 + Silero VAD) with barge-in."""
+"""Offline CPU Chinese STT (Sherpa-ONNX SenseVoice-Small INT8 + Silero VAD) with barge-in, wake-word & PTT."""
 
 from __future__ import annotations
 
+import ctypes
+import os
 import queue
 import re
 import threading
@@ -17,6 +19,61 @@ SAMPLE_RATE = 16000
 BLOCK_SIZE = 512  # 32ms frame matching Silero VAD window_size
 
 TAG_RE = re.compile(r"<\|([^|]+)\|>")
+
+PTT_VK_MAP: dict[str, int] = {
+    "ralt": 0xA5,      # VK_RMENU
+    "f8": 0x77,        # VK_F8
+    "caps": 0x14,      # VK_CAPITAL
+    "xbutton1": 0x05,  # VK_XBUTTON1
+}
+
+
+def parse_wake_words(raw: str) -> list[str]:
+    parts = re.split(r"[,，;；\s]+", str(raw or "").strip())
+    return [p.strip() for p in parts if p.strip()]
+
+
+def filter_wake_word(
+    text: str,
+    wake_words: list[str],
+    now_mono: float,
+    last_awake_mono: float,
+    window_sec: float = 15.0,
+) -> tuple[bool, str, bool]:
+    """Gate STT utterances by wake word or follow-up conversation window.
+
+    Returns (accepted, cleaned_text, matched_wake_word).
+    """
+    clean = str(text or "").strip()
+    if not clean:
+        return False, "", False
+    words = [w.strip() for w in (wake_words or []) if w and w.strip()]
+    if not words:
+        return True, clean, False
+    lower_txt = clean.lower()
+    for w in words:
+        lw = w.lower()
+        idx = lower_txt.find(lw)
+        if idx >= 0:
+            # Strip leading wake word + trailing polite punctuation
+            if idx <= 3:
+                after = clean[idx + len(w) :].lstrip("，,。！!？?、:： ")
+                return True, (after or clean), True
+            return True, clean, True
+    if last_awake_mono > 0 and (now_mono - last_awake_mono) <= window_sec:
+        return True, clean, False
+    return False, "", False
+
+
+def is_ptt_pressed(ptt_key: str) -> bool:
+    """Poll Win32 async key state for push-to-talk; returns False on non-Windows."""
+    if os.name != "nt":
+        return False
+    vk = PTT_VK_MAP.get(str(ptt_key or "ralt").lower().strip(), PTT_VK_MAP["ralt"])
+    try:
+        return bool(ctypes.windll.user32.GetAsyncKeyState(vk) & 0x8000)
+    except Exception:
+        return False
 
 
 def parse_sense_voice_text(raw: str) -> tuple[str, str]:
@@ -63,6 +120,24 @@ class VoiceListener:
         self._load_lock = threading.Lock()
         self._vad_lock = threading.Lock()
         self._last_barge_in = 0.0
+        # v6.0: wake-word & push-to-talk trigger mode
+        self.trigger_mode: str = "continuous"  # "continuous" | "wake_word" | "ptt"
+        self.wake_words: list[str] = ["晓伊", "小伊", "小艺", "xiaoyi"]
+        self.ptt_key: str = "ralt"
+        self.wake_window_sec: float = 15.0
+        self._last_awake_mono: float = 0.0
+        self._ptt_buf: list[np.ndarray] = []
+        self._ptt_was_down: bool = False
+
+    def configure_trigger(self, mode: str = "continuous", wake_words: str = "", ptt_key: str = "ralt") -> None:
+        m = str(mode or "continuous").lower().strip()
+        self.trigger_mode = m if m in ("continuous", "wake_word", "ptt") else "continuous"
+        if wake_words is not None and str(wake_words).strip():
+            self.wake_words = parse_wake_words(wake_words)
+        pk = str(ptt_key or "ralt").lower().strip()
+        self.ptt_key = pk if pk in PTT_VK_MAP else "ralt"
+        self._ptt_buf.clear()
+        self._ptt_was_down = False
 
     def ensure_loaded(self) -> None:
         with self._load_lock:
@@ -192,6 +267,29 @@ class VoiceListener:
                     if last_end and (time.monotonic() - last_end) < 0.35 and not self.is_tts_speaking():
                         continue
 
+                    # v6.0 Push-to-Talk mode: buffer only while PTT key is held down
+                    if self.trigger_mode == "ptt":
+                        down = is_ptt_pressed(self.ptt_key)
+                        if down:
+                            if not self._ptt_was_down and self.is_tts_speaking():
+                                self.on_barge_in()
+                            self._ptt_was_down = True
+                            if len(self._ptt_buf) < 600:  # ~19s cap
+                                self._ptt_buf.append(block)
+                        elif self._ptt_was_down:
+                            self._ptt_was_down = False
+                            if self._ptt_buf:
+                                samples = np.concatenate(self._ptt_buf).astype(np.float32)
+                                self._ptt_buf.clear()
+                                if samples.size >= int(SAMPLE_RATE * 0.25):
+                                    text, emotion, _ms = self.transcribe_samples(samples)
+                                    if len(text.strip("。，！？.,!? ")) >= 1 and text.strip() not in ("嗯", "啊", "哦", "呃"):
+                                        try:
+                                            self.on_utterance(text, emotion)
+                                        except Exception:
+                                            pass
+                        continue
+
                     rms = float(np.sqrt(np.mean(block * block)))
                     # While TTS is speaking, require stronger RMS to reduce speaker echo self-triggering
                     if self.is_tts_speaking():
@@ -221,6 +319,16 @@ class VoiceListener:
                             continue
                         if text.strip() in ("嗯", "啊", "哦", "呃"):
                             continue
+                        if self.trigger_mode == "wake_word":
+                            now_m = time.monotonic()
+                            ok_wake, cleaned, matched = filter_wake_word(
+                                text, self.wake_words, now_m, self._last_awake_mono, self.wake_window_sec
+                            )
+                            if not ok_wake:
+                                continue
+                            if matched or ok_wake:
+                                self._last_awake_mono = now_m
+                            text = cleaned
                         try:
                             self.on_utterance(text, emotion)
                         except Exception:

@@ -1,4 +1,4 @@
-"""Main coordinator for MC 26.2 AGY Companion v5.0 (Atelier HUD + Auto-Compact + Physics Combat + Radar)."""
+"""Main coordinator for MC 26.2 AGY Companion v6.0 (Skinview3D + Real MC Icons + Closed-Loop Agent + POV)."""
 
 from __future__ import annotations
 
@@ -26,6 +26,7 @@ if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
 from agy_brain import AgyBrain, resolve_agy_executable
+from agent_loop import AgentLoopController, parse_goal_continue, validate_custom_plan_steps
 from audio_stt import VoiceListener
 from audio_tts import TTSPlayer
 from blueprint_presets import get_preset, list_presets
@@ -38,7 +39,9 @@ from config import (
     EFFORT_LABELS,
     MODEL_ALIASES,
     MODEL_LABELS,
+    PANEL_THEMES,
     PERSONA_LABELS,
+    PTT_KEYS,
     QUOTA_SAVER_MODES,
     SCENE_PRESETS,
     SKIN_VARIANTS,
@@ -47,6 +50,7 @@ from config import (
     VOICE_ALIASES,
     VOICE_LABELS,
     VOICE_SFX_MODES,
+    VOICE_TRIGGER_MODES,
     clamp_port,
     config_to_public_dict,
     load_config,
@@ -58,6 +62,7 @@ from fallback_brain import FallbackBrain, extract_memory_add, parse_full_envelop
 from hotkeys import HotkeyManager
 from hud import CompanionHUD
 from log_watcher import LogWatcher
+from mc_icons import McIconProvider
 from memory_store import MemoryStore
 from bilibili_blueprint import resolve_bilibili_blueprint
 from nl_architect import generate_and_save_blueprint
@@ -105,6 +110,7 @@ RESPONSE_SCHEMA = {
             "additionalProperties": False,
         },
         "bot_action": {"type": "object"},
+        "goal_continue": {"type": "boolean"},
         "emote": {"type": "string"},
         "memory_add": {"type": "array"},
     },
@@ -287,9 +293,16 @@ class CompanionApp:
         self._bp_cache: dict[tuple[str, str, int], dict[str, Any]] = {}
         self._speak_guard_lock = threading.Lock()
         self._speak_thread_active = False
+        self._agent_loop_state: dict[str, Any] = {
+            "active": False,
+            "step": 0,
+            "max_steps": self.cfg.agent_loop_max_steps,
+            "trace": [],
+        }
 
         self.memory = MemoryStore()
         self.plan_runner = PlanRunner()
+        self.mc_icons = McIconProvider(mc_log_path=self.cfg.mc_log_path)
 
         self.hud = CompanionHUD()
         self.tts = TTSPlayer()
@@ -330,6 +343,8 @@ class CompanionApp:
             {
                 "get_state": self._panel_get_state,
                 "get_logs": self._panel_get_logs,
+                "get_mc_icon": self.mc_icons.get_icon_png,
+                "get_bot_pov": self._panel_get_bot_pov,
                 "update_config": self._panel_update_config,
                 "command": self._panel_command,
                 "apply_preset": self._panel_apply_preset,
@@ -865,7 +880,102 @@ class CompanionApp:
                     elif b_act == "build_custom":
                         threading.Thread(target=self._nl_build_custom, args=(str(bot_action.get("description") or bot_action.get("target") or ""),), daemon=True).start()
                     else:
-                        self._panel_bot_action(bot_action)
+                        goal_cont = parse_goal_continue(meta, str(meta.get("raw_response") or ""))
+                        cur_action: dict[str, Any] = bot_action
+                        cur_res = self._panel_bot_action(cur_action)
+                        max_loop = max(1, min(5, int(self.cfg.agent_loop_max_steps))) if self.cfg.agent_loop_enabled else 0
+                        trace: list[dict[str, Any]] = [{
+                            "step": 0,
+                            "action": str(cur_action.get("action") or ""),
+                            "ok": bool(cur_res.get("ok", False)),
+                            "detail": str(cur_res.get("error") or cur_res.get("message") or "")[:120],
+                        }]
+                        self._agent_loop_state = {"active": False, "step": 0, "max_steps": max_loop, "trace": trace}
+
+                        if reply:
+                            self._speak_and_display(reply, engine=engine_label)
+                            reply = ""  # Avoid speaking initial reply twice
+
+                        loop_step = 0
+                        while (
+                            self.cfg.agent_loop_enabled
+                            and not self._stop_event.is_set()
+                            and self.bot_bridge.is_connected()
+                            and AgentLoopController.should_continue(cur_action, cur_res, goal_cont, loop_step, max_loop)
+                        ):
+                            loop_step += 1
+                            self._agent_loop_state = {
+                                "active": True,
+                                "step": loop_step,
+                                "max_steps": max_loop,
+                                "trace": list(trace),
+                            }
+                            fb_bot_ctx = self.bot_bridge.format_state_for_prompt(use_delta=True)
+                            fb_prompt = AgentLoopController.build_feedback_prompt(loop_step, max_loop, cur_action, cur_res, fb_bot_ctx)
+                            self.logger.info(f"AGENT LOOP step={loop_step}/{max_loop} prev={cur_action.get('action')} ok={cur_res.get('ok')}")
+                            fb_reply, fb_ctrl, fb_meta = self.brain.ask(fb_prompt)
+                            if fb_meta.get("status") != "SUCCESS":
+                                break
+                            self._apply_control(fb_ctrl)
+                            fb_action: dict[str, Any] = {}
+                            fb_emote = ""
+                            fb_mem: list[Any] = []
+                            so_fb = fb_meta.get("structured_output")
+                            if isinstance(so_fb, dict):
+                                if isinstance(so_fb.get("bot_action"), dict):
+                                    fb_action = so_fb["bot_action"]
+                                if isinstance(so_fb.get("emote"), str):
+                                    fb_emote = so_fb["emote"].strip().lower()
+                                if isinstance(so_fb.get("memory_add"), list):
+                                    fb_mem = so_fb["memory_add"]
+                            elif fb_meta.get("raw_response"):
+                                r_fb, c_fb, ba_fb, em_fb = parse_full_envelope(str(fb_meta["raw_response"]))
+                                if r_fb and not fb_reply:
+                                    fb_reply = r_fb
+                                if c_fb and not fb_ctrl:
+                                    self._apply_control(c_fb)
+                                if ba_fb:
+                                    fb_action = ba_fb
+                                if em_fb:
+                                    fb_emote = em_fb
+                                fb_mem = extract_memory_add(str(fb_meta["raw_response"]))
+                            for m_item in fb_mem[:3]:
+                                if isinstance(m_item, dict) and str(m_item.get("text") or "").strip():
+                                    try:
+                                        self.memory.add_note(str(m_item["text"]), tag=str(m_item.get("tag") or "记忆"))
+                                    except Exception:
+                                        pass
+                            if fb_emote and self.cfg.cpm_emotes_enabled:
+                                self.bot_bridge.send_action({"action": "emote", "target": fb_emote})
+                            goal_cont = parse_goal_continue(fb_meta, str(fb_meta.get("raw_response") or ""))
+                            if fb_reply:
+                                self._speak_and_display(fb_reply, engine=f"AGY 闭环 {loop_step}/{max_loop}")
+                            if not fb_action or not fb_action.get("action"):
+                                break
+                            cur_action = fb_action
+                            fb_act_name = str(cur_action.get("action") or "").lower()
+                            if fb_act_name in ("build_preset", "build_schematic", "build_custom"):
+                                cur_res = {"ok": True, "message": f"已转交建造：{fb_act_name}"}
+                                if fb_act_name == "build_preset":
+                                    threading.Thread(target=self._nl_build_preset, args=(str(cur_action.get("target") or ""),), daemon=True).start()
+                                elif fb_act_name == "build_schematic":
+                                    threading.Thread(target=self._nl_build_schematic, args=(str(cur_action.get("target") or ""),), daemon=True).start()
+                                else:
+                                    threading.Thread(target=self._nl_build_custom, args=(str(cur_action.get("description") or cur_action.get("target") or ""),), daemon=True).start()
+                            else:
+                                cur_res = self._panel_bot_action(cur_action)
+                            trace.append({
+                                "step": loop_step,
+                                "action": fb_act_name,
+                                "ok": bool(cur_res.get("ok", False)),
+                                "detail": str(cur_res.get("error") or cur_res.get("message") or "")[:120],
+                            })
+                        self._agent_loop_state = {
+                            "active": False,
+                            "step": loop_step,
+                            "max_steps": max_loop,
+                            "trace": trace[-8:],
+                        }
                 if emote and self.bot_bridge.is_connected() and self.cfg.cpm_emotes_enabled:
                     self.bot_bridge.send_action({"action": "emote", "target": emote})
 
@@ -1064,11 +1174,21 @@ class CompanionApp:
                 "mic_device": self.stt.mic_device,
                 "mic_error": self.stt.last_error,
                 "schematics_count": len(sch_files),
+                "mc_icons": self.mc_icons.stats(),
             },
+            "agent_loop": dict(self._agent_loop_state),
             "save_summary": self._save_summary_cache,
             "chat_history": list(self._chat_history),
             "last_usage": self._last_usage,
         }
+
+    def _panel_get_bot_pov(self) -> dict[str, Any]:
+        if not self.bot_bridge.is_connected():
+            return {"ok": False, "connected": False, "pov": None}
+        pov = self.bot_bridge.get_pov()
+        if not isinstance(pov, dict) or not pov.get("ok"):
+            return {"ok": False, "connected": True, "pov": None}
+        return {"ok": True, "connected": True, "pov": pov}
 
     def _panel_get_logs(self, limit: int = 120) -> list[str]:
         if not LOG_FILE.exists():
@@ -1229,6 +1349,30 @@ class CompanionApp:
                 self.cfg.build_consume_materials = bool(v)
             elif k == "build_step_delay_ms":
                 self.cfg.build_step_delay_ms = max(40, min(600, int(v)))
+            elif k == "agent_loop_enabled":
+                self.cfg.agent_loop_enabled = bool(v)
+            elif k == "agent_loop_max_steps":
+                self.cfg.agent_loop_max_steps = max(1, min(5, int(v)))
+            elif k == "voice_trigger_mode":
+                vt = str(v).lower().strip()
+                if vt in VOICE_TRIGGER_MODES:
+                    self.cfg.voice_trigger_mode = vt
+                    self.stt.configure_trigger(self.cfg.voice_trigger_mode, self.cfg.wake_words, self.cfg.ptt_key)
+            elif k == "wake_words":
+                self.cfg.wake_words = str(v).strip()[:160]
+                self.stt.configure_trigger(self.cfg.voice_trigger_mode, self.cfg.wake_words, self.cfg.ptt_key)
+            elif k == "ptt_key":
+                pk = str(v).lower().strip()
+                if pk in PTT_KEYS:
+                    self.cfg.ptt_key = pk
+                    self.stt.configure_trigger(self.cfg.voice_trigger_mode, self.cfg.wake_words, self.cfg.ptt_key)
+            elif k == "auto_corpse_run":
+                self.cfg.auto_corpse_run = bool(v)
+                push_bot = True
+            elif k == "panel_theme":
+                pt = str(v).lower().strip()
+                if pt in PANEL_THEMES:
+                    self.cfg.panel_theme = pt
             elif k in ("proactive_enabled", "local_event_chatter", "only_capture_when_mc_foreground", "start_muted", "open_panel_on_start", "use_json_schema", "fallback_enabled"):
                 setattr(self.cfg, k, bool(v))
             elif k in ("voice", "tts_rate", "chat_prefix", "mc_log_path"):
@@ -1346,7 +1490,10 @@ class CompanionApp:
                     return {"ok": False, "error": str(e)}
                 payload = {"action": "plan", "name": snap["name"], "steps": snap["steps"]}
             elif isinstance(body.get("steps"), list):
-                snap = self.plan_runner.load_steps(str(body.get("name") or "多步计划"), body["steps"])
+                safe_steps = validate_custom_plan_steps(body["steps"])
+                if not safe_steps:
+                    return {"ok": False, "error": "计划步骤无效或不在安全动作白名单内"}
+                snap = self.plan_runner.load_steps(str(body.get("name") or "多步计划"), safe_steps)
                 payload = {"action": "plan", "name": snap["name"], "steps": snap["steps"]}
             return self.bot_bridge.send_action(payload)
 
@@ -1620,6 +1767,7 @@ class CompanionApp:
             regs = self.hotkeys.start()
             self.logger.info(f"Hotkeys registered: {regs}")
             self.tray.start_background("listening" if self.listening else "muted")
+            self.stt.configure_trigger(self.cfg.voice_trigger_mode, self.cfg.wake_words, self.cfg.ptt_key)
             self.stt.set_listening(self.listening)
             self.stt.start()
             threading.Thread(target=self._worker_loop, name="mc-worker", daemon=True).start()
@@ -1643,7 +1791,7 @@ class CompanionApp:
             if self._did_shutdown:
                 return
             self._did_shutdown = True
-        self.logger.info("Shutting down MC AGY Companion v5.0...")
+        self.logger.info("Shutting down MC AGY Companion v6.0...")
         self._stop_event.set()
         self.bot_bridge.disconnect()
         self.panel.stop()
@@ -1724,7 +1872,7 @@ def run_self_test() -> int:
             assert data.get("ok") is True
         with urllib.request.urlopen(f"http://127.0.0.1:{pport}/", timeout=3.0) as resp:
             html = resp.read().decode("utf-8")
-            assert ("MC 26.2" in html or "星雾薄荷" in html)
+            assert ("MC 26.2" in html or "Atelier" in html or "晓伊" in html)
         print(f"SELF-TEST panel_http (port {pport}): OK")
     finally:
         ps.stop()

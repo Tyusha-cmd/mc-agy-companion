@@ -21,7 +21,17 @@ export const HAZARD_BLOCKS = [
   'soul_campfire',
 ];
 
-const PREFERRED_FOODS = [
+export const BANNED_FOODS = new Set([
+  'rotten_flesh',
+  'pufferfish',
+  'poisonous_potato',
+  'spider_eye',
+  'chorus_fruit',
+  'suspicious_stew',
+  'chicken',
+]);
+
+export const PREFERRED_FOODS = [
   'golden_carrot',
   'cooked_beef',
   'cooked_porkchop',
@@ -297,7 +307,8 @@ export class SurvivalReflex {
     if ((bot.food ?? 20) >= 20) return false;
     const inv = bot.inventory?.items() || [];
     for (const fname of PREFERRED_FOODS) {
-      const item = inv.find((it) => it.name === fname);
+      if (BANNED_FOODS.has(fname)) continue;
+      const item = inv.find((it) => it.name === fname && !BANNED_FOODS.has(String(it.name || '').toLowerCase()));
       if (item) {
         this._lastEatAt = Date.now();
         try {

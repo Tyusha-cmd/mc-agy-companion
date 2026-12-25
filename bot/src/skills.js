@@ -9,6 +9,10 @@ import { equipBestArmor, equipBestTool, equipBestWeapon } from './equip.js';
 import { recordChestContents, recursiveCraft, scanNearbyChests, smeltItem } from './crafting.js';
 import { LumberjackController } from './lumberjack.js';
 import { isPosInDeepDark } from './reflex.js';
+import { sortChestsSmart } from './storage.js';
+import { breedNearbyAnimals } from './farming.js';
+import { enchantItemNearby, brewPotionNearby } from './alchemy.js';
+import { glideTowardPos } from './elytra.js';
 
 const { goals } = pkgPathfinder;
 
@@ -274,6 +278,50 @@ export class CompanionSkills {
         return this.depositChest();
       case 'scan_chests':
         return this.scanChests(safeCount(payload.maxDist, 16, 4, 24));
+      case 'sort_chests':
+        return sortChestsSmart(bot, this.store, {
+          maxDist: safeCount(payload.maxDist, 16, 4, 24),
+          isProtectedItem,
+        });
+      case 'breed_animals':
+        return breedNearbyAnimals(bot, this.store, {
+          maxDist: safeCount(payload.maxDist, 18, 4, 28),
+          maxPairs: safeCount(payload.maxPairs, 6, 1, 8),
+        });
+      case 'farm_and_breed': {
+        const fRes = await this.farmCrops(safeCount(payload.count, 16, 1, 32));
+        const bRes = await breedNearbyAnimals(bot, this.store, { maxDist: 18, maxPairs: 6 });
+        return {
+          ok: Boolean(fRes?.ok || bRes?.ok),
+          farm: fRes,
+          breed: bRes,
+          message: `${fRes?.message || fRes?.error || '农田无成熟作物'}；${bRes?.message || bRes?.error || '暂无可喂动物'}`,
+        };
+      }
+      case 'recover_items':
+        return this.recoverDeathItems();
+      case 'enchant_item':
+        return enchantItemNearby(bot, this.store, {
+          target: String(payload.target || ''),
+          tier: safeCount(payload.tier, 2, 0, 2),
+          maxDist: safeCount(payload.maxDist, 16, 4, 24),
+        });
+      case 'brew_potion':
+        return brewPotionNearby(bot, this.store, {
+          potion: String(payload.potion || target || 'fire_resistance'),
+          extend: Boolean(payload.extend),
+          maxDist: safeCount(payload.maxDist, 16, 4, 24),
+        });
+      case 'elytra_follow': {
+        const ownerInfo = this.store.findOwnerEntity(bot);
+        if (!ownerInfo?.entity?.position) {
+          return { ok: false, error: '附近没有发现你的位置，无法起飞跟飞' };
+        }
+        const gRes = await glideTowardPos(bot, this.store, ownerInfo.entity.position, { useFirework: payload.useFirework !== false });
+        if (gRes.ok) return gRes;
+        const fRes = this.followOwner();
+        return { ...fRes, elytraFallback: true, message: `${gRes.error || '无法滑翔'}，已切换为地面跟随` };
+      }
       case 'scan_villagers':
         return this.scanVillagers(String(payload.query || target || ''));
       case 'trade_villager':
@@ -507,6 +555,55 @@ export class CompanionSkills {
       }
     })();
     return { ok: true, message: `开始烧炼 ${itemName} ×${count}` };
+  }
+
+  async recoverDeathItems() {
+    const bot = this.getBot();
+    if (!bot || !bot.entity) return { ok: false, error: '实体伙伴尚未连入游戏' };
+    const death = this.store.lastDeathPos || this.store.getWaypoint('last_death');
+    if (!death) {
+      return { ok: false, error: '还没有记录到阵亡坐标哦～' };
+    }
+    const curDim = String(bot.game?.dimension || 'minecraft:overworld').toLowerCase();
+    if (death.dimension && String(death.dimension).toLowerCase() !== curDim) {
+      return { ok: false, error: `阵亡点在 ${String(death.dimension).replace(/^minecraft:/, '')}，请先一起过传送门再跑尸` };
+    }
+    const targetPos = new Vec3(Number(death.x), Number(death.y), Number(death.z));
+    if (isPosInDeepDark(bot, targetPos)) {
+      return { ok: false, error: '阵亡点在深暗之域附近，为防监守者已取消自动跑尸' };
+    }
+    this.store.setTask('recover_items', `跑尸捡装备 (${Math.round(targetPos.x)}, ${Math.round(targetPos.y)}, ${Math.round(targetPos.z)})`);
+    try {
+      if (bot.pathfinder?.goto && bot.entity.position.distanceTo(targetPos) > 2.8) {
+        await bot.pathfinder.goto(new goals.GoalNear(targetPos.x, targetPos.y, targetPos.z, 1.8));
+      }
+      // Wait briefly to magnetize nearby dropped items
+      await new Promise((r) => setTimeout(r, 900));
+      let collected = 0;
+      const nearbyDrops = Object.values(bot.entities || {})
+        .filter((e) => e && e.position && (String(e.name || '').toLowerCase() === 'item' || e.type === 'object') && e.position.distanceTo(targetPos) <= 8)
+        .slice(0, 8);
+      for (const drop of nearbyDrops) {
+        try {
+          if (bot.pathfinder?.goto) {
+            await bot.pathfinder.goto(new goals.GoalNear(drop.position.x, drop.position.y, drop.position.z, 1.0));
+          }
+          collected += 1;
+        } catch {}
+      }
+      await equipBestArmor(bot).catch(() => {});
+      this.store.finishTask('done', `已跑尸抵达阵亡点并回收掉落物（接触 ${collected} 处）`);
+      return {
+        ok: true,
+        collected,
+        pos: { x: Math.round(targetPos.x), y: Math.round(targetPos.y), z: Math.round(targetPos.z) },
+        message: `跑尸到位啦！已尽力回收掉落物并重新穿戴最优装备～`,
+      };
+    } catch (e) {
+      const msg = String(e?.message || e).slice(0, 100);
+      this.store.finishTask('error', `跑尸受阻: ${msg}`);
+      return { ok: false, error: `跑尸途中受阻：${msg}` };
+    }
   }
 
   async runPlan(rawSteps, planName = '多步计划') {

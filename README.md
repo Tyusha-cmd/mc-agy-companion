@@ -1,6 +1,6 @@
-# MC AGY Companion v5.0
+# MC AGY Companion v6.0
 
-> 基于 **Antigravity CLI (`agy`)** + **自动上下文压缩续接 & 持久轻量副脑** + **Zero-CDN 三主题 Atelier 控制台（含一键场景预设 & 2D 实时战术雷达）** + **全怪物 PvE 战神引擎（真实下落帧跳劈 / 1050ms 满蓄力弹道弓 / 斧破盾 / 末影人安全棚）** + **水桶 MLG 20Hz 防摔** + **B 站 WBI 签名双通道投影解析（含封面视觉参考）** + **下界门/坐船跟随 & 村民交易助手** 的 Minecraft 26.2 全能陪玩搭子。
+> 基于 **Antigravity CLI (`agy`)** + **WebGL `skinview3d` 3D 舞台 & 本机 MC 26.2 原版像素图标** + **Modrinth×Bento 三主题极简控制台（含实时 3D 方块视角 `晓伊视角`）** + **Mindcraft 风格 Helium 闭环自纠错大脑** + **唤醒词 / 按键说话 (PTT) 防误触语音** + **分类理箱 / 动物繁殖 / 自动附魔酿药 / 跑尸捡包 / 鞘翅跟飞 / Bloodhound 伤害追踪** 的 Minecraft 26.2 全能陪玩搭子。
 
 ![Control Panel Preview](assets/panel_preview.png)
 
@@ -14,7 +14,26 @@
 - **随时唤起**：游戏内或桌面随时按 **`Alt+P`**。
 - **托盘菜单**：右键系统托盘图标 → 点击加粗默认项 **`打开独立控制面板 (Alt+P)`**。
 
-## v5.0 核心升级（彻底解决上下文断片、战斗物理与风控短板）
+## v6.0 核心升级（颜值脱胎换骨 + 大脑闭环自救 + 全套生活技能）
+
+- **Modrinth×Bento 控制台全面重做 (`panel/`)**：告别拥挤荧光框与底部裁切，采用深炭灰层级色差设计（三套主题：**`曜黑工作台 slate`** / **`樱雾奶白 sakura`** / **`星夜曜紫 nebula`**，兼容 `?theme=mint`）。主屏聚焦 3D 人物舞台 + 宽敞对话流 + 任务/快捷栏，其余收纳进右侧三合一抽屉（`背包与箱子` / `2D 雷达` / `路标与记忆`）。
+- **WebGL 真 3D 角色舞台 (`panel/vendor/skinview3d.bundle.js`)**：离线打包 `skinview3d@3.4.2`（0 CDN，MIT 许可），支持待机/散步/招手/疾跑/挖矿动作与 360° 拖拽；若浏览器不支持 WebGL 自动平滑回退 CSS3D。
+- **本机 MC 26.2 原版像素图标服务 (`src/mc_icons.py`)**：自动只读定位本机正版 `26.2.jar`（零版权素材上传仓库！），按需 LRU 缓存提取 **796 物品 + 1,269 方块** 真实像素图标，全面点亮快捷栏、装备槽、36 格背包与蓝图缺料清单。
+- **实时 3D 方块视角 (`晓伊视角` Tab + `bot/src/pov.js`)**：零依赖原生体素投影（6 面遮挡剔除），支持 **3D 等轴全景** / **第一人称透视** 切换，实时显示主人/怪物/监守者/村民/动物/掉落物与位置标签，切离标签页自动休眠零耗能。
+- **Mindcraft 风格 Helium 闭环自纠错大脑 (`src/agent_loop.py`)**：
+  - 简单口令仍走 0ms 零额度快车道，1 步成功的动作零额外浪费；
+  - 复杂目标失败（如缺工具/缺材料/路不通）或主动标记 `goal_continue=true` 时，自动把 `[ACTION_FEEDBACK]` 与最新 `[BOT_DELTA]` 回传给 Helium 进行自主纠错（上限 1～5 步可调），面板顶部实时展示闭环轨迹芯片（如 `#0 mine ✗ → #1 recursive_craft ✓ → #2 mine ✓`）。
+- **语音触发防误触 (`src/audio_stt.py`)**：支持 **持续收音** / **唤醒词触发**（默认 `晓伊,小伊,小艺,xiaoyi`，唤醒后 15 秒免重复追问）/ **按键说话 PTT**（右 Alt / F8 / CapsLock / 鼠标侧键 1），开黑/看视频零误触。
+- **全套生存管家与战斗进阶技能 (`bot/src/`)**：
+  - **智能分类理箱 (`storage.js`)**：按装备/红石/农产/战利品/木材/矿石/方块自动归类存入附近箱子/木桶，保护随身工具且 `try/finally` 关闭容器；
+  - **动物喂养繁殖 (`farming.js`)**：小麦/胡萝卜/种子/熟肉自动喂养牛羊猪鸡马狼等，内置 5 分钟冷却去重；
+  - **自动附魔与酿造 (`alchemy.js`)**：附魔台自动放青金石与装备，酿造台按配方自动投料并给出缺料诊断；
+  - **死亡自动安全跑尸 (`recover_items` + `auto_corpse_run`)**：记录 `lastDeathPos`（跳过深暗之域），重生后安全跑回捡包并重新穿甲，带 90s 防死循环冷却；
+  - **鞘翅自动滑翔跟飞 (`elytra.js`)**：有鞘翅且露天距离 ≥20 格自动起飞放烟花，否则无感回退寻路；
+  - **Bloodhound 伤害来源追踪 (`combat.js`)** 与 **毒食禁吃清单 (`BANNED_FOODS`)**：遭袭时优先锁敌反打（+35 评分加成，8s 窗口），严格禁吃腐肉/河豚/蜘蛛眼/毒马铃薯/紫颂果/迷之炖菜/生鸡肉。
+- **全套验证成绩**：Python 单元测试 **42 / 42 PASS**（含真实本机 `26.2.jar` PNG 图标提取与路径穿越防护）、Node.js 校验 **6 套全绿**（含 15 个 Bot JS 模块语法校验）、官方 Mojang **MC 26.2 真实服务端实测 E2E 6 / 6 PASS**（含实时 POV 226 方块+实体、真实喂牛、真实分类理箱 22 件并保留钻石剑、真实死亡跑尸回收、16 格自由落体水桶 MLG 满血存活）。
+
+## v5.0 已有核心能力（自动上下文压缩 / 场景预设 / 物理战斗 / B 站 WBI）
 
 - **自动上下文压缩续接 (`src/agy_brain.py`)**：告别第 40 轮硬重置失忆！默认第 36 轮自动触发滚动摘要压缩（离线/失败自动降级本地结构化摘要），新会话首轮自动挂载 `[CONVERSATION_HANDOFF_SUMMARY]` 无缝续接；控制台「大脑」页支持进度条查看与 **「立即压缩上下文」**。
 - **持久轻量副脑 (`ask_eco`)**：修复旧版 `eco` 模式每轮冷启动丢缓存的坑！主动巡检改由独立持久 `Hydrogen-Low` 子进程承载，复用系统提示词 Prompt Cache 并携带主会话摘要。
@@ -108,11 +127,11 @@ mc-agy-companion/
 ├── assets/
 │   ├── skins/                # 原创 64x64 Slim 皮肤与 4 视角影棚预览
 │   └── cpm/                  # 双套 CPM v1 .cpmproject 3D 模型（含 10 组动作）
-├── bot/src/                  # 纯 JS Mineflayer 伙伴（index/state/body/equip/reflex/crafting/skills/builder）
-├── panel/                    # Zero-CDN 三主题 Atelier 控制台（index.html / styles.css / app.js）
+├── bot/src/                  # 纯 JS Mineflayer 伙伴（index/state/body/equip/reflex/combat/crafting/lumberjack/storage/farming/alchemy/elytra/pov/skills/builder）
+├── panel/                    # Zero-CDN Modrinth×Bento 三主题控制台 + vendor/skinview3d.bundle.js
 ├── scripts/                  # setup.ps1 / build_3d_skins.py / setup_cpm.py / setup_viaproxy.py / build_mc_kb.py
-├── src/                      # main / memory_store / craft_planner / plan_runner / schematic_parser / ...
-├── tests/                    # test_v4_regression.py (26项) / test_v5_regression.py (6项)
+├── src/                      # main / agent_loop / mc_icons / memory_store / craft_planner / plan_runner / schematic_parser / ...
+├── tests/                    # test_v4_regression.py (26项) / test_v5_regression.py (7项) / test_v6_regression.py (9项)
 └── tools/                    # mc_kb_lookup.py / mc_save_info.py（严格只读）
 ```
 
