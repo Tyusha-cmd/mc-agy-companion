@@ -32,14 +32,20 @@ let layerMeta = null;
 let hoverCell = null;
 let layerTimer = null;
 
-// WebGL Instances (reused — never recreate per tab!)
+// WebGL Instance (reused — never recreate per tab!)
 let skinViewer = null;
 let useWebglSkin = false;
-let pov3d = null;
-let povTimer = null;
-let povMode = 'orbit';
-let povPaused = false;
-let lastPovSnap = null;
+let skinHeadCanvas = null;
+let skinHeadDataUrl = '';
+let skinHeadUrlLoaded = '';
+
+// Xaero-Style 2D Terrain Map state
+let mapTimer = null;
+let lastMapSnap = null;
+let mapZoom = 1;
+let mapTrail = [];
+let mapPing = null; // { x, z, at }
+let mapEventsBound = false;
 
 // SSE + Streaming state
 let sseSource = null;
@@ -49,7 +55,15 @@ let paletteIndex = 0;
 let paletteMatches = [];
 
 const VALID_THEMES = new Set(['slate', 'sakura', 'nebula', 'mint']);
-const VALID_TABS = new Set(['overview', 'pov', 'bag', 'builder', 'settings']);
+const VALID_TABS = new Set(['overview', 'bag', 'builder', 'settings']);
+const MODE_ZH = {
+  follow: '陪玩跟随',
+  free: '自由活动',
+  guard: '护卫模式',
+  base_keeper: '基地管家',
+  miner: '矿洞搭子',
+  builder: '建筑助手',
+};
 const ACTION_ZH = {
   mine: '挖掘方块',
   recursive_craft: '补做工具',
@@ -156,16 +170,14 @@ function switchTab(tab) {
   document.querySelectorAll('.tab-pane').forEach((p) => p.classList.toggle('active', p.id === `tab-${target}`));
 
   if (target === 'overview') resizeSkinViewer();
-  if (target === 'pov') {
-    initPov3dIfNeeded();
-    if (pov3d) pov3d.setActive(true);
-    startPovLoop();
+  if (target === 'bag') {
+    bindMapEvents();
+    startMapLoop();
+    renderRadarCanvas();
   } else {
-    if (pov3d) pov3d.setActive(false);
-    stopPovLoop();
+    stopMapLoop();
   }
   if (target === 'builder' && !schCatalogLoaded) loadSchematics(false);
-  if (target === 'bag') renderRadarCanvas();
   if (target === 'settings') loadLogs();
 }
 
@@ -248,10 +260,32 @@ function initOrUpdateSkinViewer(variant) {
     }
     const lbl = document.getElementById('stage-variant-label');
     if (lbl) lbl.textContent = meta.label;
+    ensureSkinHeadCache(meta.url);
   } catch (err) {
     console.warn('[SkinViewer] fallback:', err);
     useWebglSkin = false;
   }
+}
+
+function ensureSkinHeadCache(url) {
+  if (!url || url === skinHeadUrlLoaded) return;
+  const img = new Image();
+  img.crossOrigin = 'anonymous';
+  img.onload = () => {
+    const c = document.createElement('canvas');
+    c.width = 32; c.height = 32;
+    const ctx = c.getContext('2d');
+    if (!ctx) return;
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(img, 8, 8, 8, 8, 2, 2, 28, 28);
+    ctx.drawImage(img, 40, 8, 8, 8, 0, 0, 32, 32);
+    skinHeadCanvas = c;
+    skinHeadDataUrl = c.toDataURL('image/png');
+    skinHeadUrlLoaded = url;
+    document.querySelectorAll('.chat-avatar-px').forEach((el) => { el.src = skinHeadDataUrl; });
+    if (currentActiveTab === 'bag') renderRadarCanvas();
+  };
+  img.src = url;
 }
 
 function showStageBubble(text, ms = 3200) {
@@ -404,66 +438,159 @@ async function deleteCustomSkin(skinId) {
   }
 }
 
-// ==================== Three.js Textured 3D POV ====================
+// ==================== Xaero-Style Interactive 2D Pixel Terrain Map ====================
 
-function initPov3dIfNeeded() {
-  const canvas = document.getElementById('pov3d-canvas');
-  if (!canvas || pov3d || !window.XiaoyiPov3D) return;
-  pov3d = new window.XiaoyiPov3D(canvas);
-  pov3d.setMode(povMode);
-  if (lastPovSnap) pov3d.updateSnapshot(lastPovSnap);
+const BLOCK_MAP_COLORS = {
+  grass_block: [108, 174, 72],
+  grass: [108, 174, 72],
+  moss_block: [96, 138, 56],
+  podzol: [112, 76, 44],
+  mycelium: [114, 98, 118],
+  dirt: [134, 96, 67],
+  coarse_dirt: [118, 84, 58],
+  dirt_path: [168, 138, 82],
+  farmland: [98, 66, 38],
+  wheat: [204, 176, 68],
+  hay_block: [188, 154, 48],
+  sand: [222, 206, 152],
+  red_sand: [192, 102, 38],
+  sandstone: [212, 196, 144],
+  gravel: [132, 128, 128],
+  stone: [128, 128, 132],
+  granite: [149, 103, 85],
+  diorite: [186, 186, 188],
+  andesite: [136, 138, 140],
+  cobblestone: [114, 114, 118],
+  mossy_cobblestone: [98, 122, 86],
+  stone_bricks: [122, 122, 128],
+  bricks: [152, 92, 78],
+  deepslate: [72, 74, 82],
+  cobbled_deepslate: [68, 70, 76],
+  bedrock: [74, 74, 78],
+  obsidian: [34, 24, 54],
+  water: [56, 126, 224],
+  flowing_water: [62, 134, 232],
+  ice: [146, 188, 244],
+  packed_ice: [132, 176, 242],
+  snow_block: [236, 244, 250],
+  lava: [232, 96, 28],
+  oak_leaves: [78, 148, 48],
+  spruce_leaves: [58, 104, 64],
+  birch_leaves: [112, 156, 72],
+  jungle_leaves: [64, 150, 42],
+  acacia_leaves: [104, 146, 52],
+  dark_oak_leaves: [56, 112, 42],
+  cherry_leaves: [242, 174, 202],
+  pale_oak_leaves: [158, 164, 156],
+  oak_log: [112, 84, 52],
+  spruce_log: [62, 40, 20],
+  birch_log: [212, 208, 198],
+  cherry_log: [128, 78, 86],
+  oak_planks: [162, 130, 78],
+  spruce_planks: [114, 84, 48],
+  birch_planks: [192, 175, 121],
+  cherry_planks: [224, 176, 170],
+  dark_oak_planks: [66, 43, 20],
+  chest: [176, 122, 48],
+  barrel: [134, 98, 60],
+  crafting_table: [148, 104, 62],
+  furnace: [110, 110, 114],
+  bookshelf: [142, 104, 64],
+  glass: [194, 224, 240],
+  glowstone: [236, 204, 102],
+  netherrack: [116, 48, 48],
+  soul_sand: [82, 62, 50],
+  basalt: [80, 82, 88],
+  blackstone: [46, 44, 52],
+  end_stone: [222, 222, 158],
+  sculk: [14, 42, 54],
+  sculk_catalyst: [20, 62, 74],
+  sculk_shrieker: [18, 56, 68],
+  white_wool: [232, 236, 240],
+  red_wool: [178, 52, 46],
+};
+
+function getMapBlockRgb(name) {
+  const n = String(name || '').toLowerCase();
+  if (BLOCK_MAP_COLORS[n]) return BLOCK_MAP_COLORS[n];
+  if (n.includes('cherry')) return [242, 174, 202];
+  if (n.includes('leaves')) return [78, 148, 48];
+  if (n.includes('water')) return [56, 126, 224];
+  if (n.includes('lava')) return [232, 96, 28];
+  if (n.includes('plank') || n.includes('fence') || n.includes('slab') || n.includes('stair')) return [158, 124, 74];
+  if (n.includes('log') || n.includes('wood')) return [106, 78, 48];
+  if (n.includes('sand')) return [220, 204, 150];
+  if (n.includes('snow') || n.includes('ice')) return [228, 238, 248];
+  if (n.includes('deepslate')) return [70, 72, 80];
+  if (n.includes('stone') || n.includes('brick') || n.includes('ore')) return [124, 126, 130];
+  if (n.includes('wool') || n.includes('bed')) return [224, 224, 230];
+  if (n.includes('sculk')) return [16, 48, 60];
+  return [112, 118, 128];
 }
 
-function setPovMode(mode) {
-  povMode = mode === 'fp' ? 'fp' : 'orbit';
-  document.querySelectorAll('[data-povmode]').forEach((b) => b.classList.toggle('active', b.dataset.povmode === povMode));
-  document.getElementById('pov-crosshair')?.classList.toggle('hidden', povMode !== 'fp');
-  if (pov3d) pov3d.setMode(povMode);
+function setMapZoom(z) {
+  mapZoom = z === 1.5 ? 1.5 : 1;
+  document.querySelectorAll('[data-mapzoom]').forEach((b) => b.classList.toggle('active', Number(b.dataset.mapzoom) === mapZoom));
+  renderRadarCanvas();
 }
 
-function resetPovCamera() {
-  if (pov3d) pov3d.resetCamera();
+function startMapLoop() {
+  stopMapLoop();
+  pollMapOnce();
+  mapTimer = setInterval(pollMapOnce, 2200);
 }
 
-function togglePovPause() {
-  povPaused = !povPaused;
-  const btn = document.getElementById('btn-pov-pause');
-  if (btn) btn.textContent = povPaused ? '继续' : '暂停';
+function stopMapLoop() {
+  if (mapTimer) { clearInterval(mapTimer); mapTimer = null; }
 }
 
-function startPovLoop() {
-  stopPovLoop();
-  pollPovOnce();
-  povTimer = setInterval(pollPovOnce, 700);
-}
-
-function stopPovLoop() {
-  if (povTimer) { clearInterval(povTimer); povTimer = null; }
-}
-
-async function pollPovOnce() {
-  if (povPaused || currentActiveTab !== 'pov') return;
+async function pollMapOnce() {
+  if (currentActiveTab !== 'bag') return;
   try {
     const out = await api('/api/bot/pov');
-    const emptyEl = document.getElementById('pov-empty');
-    const pill = document.getElementById('pov-stats-pill');
-    const metaEl = document.getElementById('pov-hud-meta');
-    if (!out || !out.ok || !out.pov) {
-      emptyEl?.classList.remove('hidden');
-      if (pill) pill.textContent = out?.connected ? '等待帧' : '离线';
-      return;
+    if (out && out.ok && out.pov) {
+      lastMapSnap = out.pov;
+      if (out.pov.pos) {
+        const { x, z } = out.pov.pos;
+        const prev = mapTrail[mapTrail.length - 1];
+        if (!prev || Math.hypot(x - prev.x, z - prev.z) >= 0.8) {
+          mapTrail.push({ x, z });
+          if (mapTrail.length > 24) mapTrail.shift();
+        }
+      }
+      renderRadarCanvas();
     }
-    emptyEl?.classList.add('hidden');
-    lastPovSnap = out.pov;
-    const bc = (out.pov.blocks || []).length;
-    const ec = (out.pov.entities || []).length;
-    if (pill) pill.textContent = `${bc} 方块 · ${ec} 实体`;
-    if (metaEl && out.pov.pos) {
-      metaEl.textContent = `POS ${out.pov.pos.x}, ${out.pov.pos.y}, ${out.pov.pos.z} · ♥${out.pov.health}/20 · 🍗${out.pov.food}/20`;
-    }
-    initPov3dIfNeeded();
-    if (pov3d) pov3d.updateSnapshot(out.pov);
   } catch {}
+}
+
+function bindMapEvents() {
+  if (mapEventsBound) return;
+  const canvas = document.getElementById('radar-canvas');
+  if (!canvas) return;
+  mapEventsBound = true;
+  canvas.addEventListener('click', (e) => {
+    const snap = lastMapSnap;
+    const basePos = snap?.pos || stateCache?.bot_state?.pos;
+    if (!basePos) return toast('晓伊还没进入游戏，暂时无法点地图移动', true);
+    const rect = canvas.getBoundingClientRect();
+    const radius = Number(snap?.mapRadius || 18);
+    const viewSpan = (radius * 2 + 1) / mapZoom;
+    const nx = (e.clientX - rect.left) / rect.width - 0.5;
+    const ny = (e.clientY - rect.top) / rect.height - 0.5;
+    const dx = Math.round(nx * viewSpan);
+    const dz = Math.round(ny * viewSpan);
+    const wx = Math.round(basePos.x + dx);
+    const wz = Math.round(basePos.z + dz);
+    let wy = Math.round(basePos.y);
+    if (Array.isArray(snap?.surfaceMap)) {
+      const hit = snap.surfaceMap.find((c) => c[0] === dx && c[1] === dz);
+      if (hit) wy = Math.round(basePos.y + hit[2] + 1);
+    }
+    mapPing = { x: wx, z: wz, at: Date.now() };
+    renderRadarCanvas();
+    toast(`正在让晓伊前往 (${wx}, ${wy}, ${wz})…`);
+    botAction({ action: 'goto', x: wx, y: wy, z: wz });
+  });
 }
 
 // ==================== Ctrl+K Command Palette ====================
@@ -488,8 +615,7 @@ function buildPaletteItems() {
     { group: '行动技能', label: '设当前位置为家', hint: 'set_home', run: () => botAction({ action: 'set_home' }) },
     { group: '行动技能', label: '返回基地', hint: 'go_home', run: () => botAction({ action: 'go_home' }) },
     { group: '页面与工具', label: '打开晓伊的衣橱（换肤 / 上传）', hint: 'Skins', run: () => openSkinWardrobe() },
-    { group: '页面与工具', label: '打开晓伊 3D 视野', hint: 'Tab', run: () => switchTab('pov') },
-    { group: '页面与工具', label: '打开背包与冒险日记', hint: 'Tab', run: () => switchTab('bag') },
+    { group: '页面与工具', label: '打开实时地形地图与背包', hint: 'Tab', run: () => switchTab('bag') },
     { group: '页面与工具', label: '打开蓝图建造', hint: 'Tab', run: () => switchTab('builder') },
     { group: '页面与工具', label: '打开设置', hint: 'Tab', run: () => switchTab('settings') },
     { group: '页面与工具', label: '让晓伊看一眼屏幕', hint: 'Alt+C', run: () => sendCmd('look_now') },
@@ -621,7 +747,8 @@ function renderStreamingBubble(txt) {
     el = document.createElement('div');
     el.id = 'streaming-msg-el';
     el.className = 'chat-msg assistant streaming';
-    el.innerHTML = `<div class="chat-meta">晓伊 · 正在输入</div><div class="chat-bubble"></div>`;
+    const av = skinHeadDataUrl || '/api/assets/avatar.png';
+    el.innerHTML = `<div class="chat-row"><img class="chat-avatar-px" src="${esc(av)}" alt="晓伊" /><div class="chat-body-col"><div class="chat-meta">晓伊 · 正在输入</div><div class="chat-bubble"></div></div></div>`;
     feed.appendChild(el);
   }
   const b = el.querySelector('.chat-bubble');
@@ -658,10 +785,14 @@ function renderChat(history) {
     feed.innerHTML = `<div class="chat-empty"><strong>嗨～ 晓伊在这儿呢</strong><span>双击桌面启动后直接开聊，或按 <kbd>Ctrl+K</kbd> 唤起全部技能</span></div>`;
     return;
   }
+  const avSrc = skinHeadDataUrl || '/api/assets/avatar.png';
   feed.innerHTML = arr.map((m) => {
     const role = m.role === 'user' ? 'user' : 'assistant';
     const meta = [m.speaker || (role === 'user' ? '你' : '晓伊'), m.time || ''].filter(Boolean).join(' · ');
-    return `<div class="chat-msg ${role}"><div class="chat-meta">${esc(meta)}</div><div class="chat-bubble">${esc(m.text)}</div></div>`;
+    if (role === 'assistant') {
+      return `<div class="chat-msg assistant"><div class="chat-row"><img class="chat-avatar-px" src="${esc(avSrc)}" alt="晓伊" /><div class="chat-body-col"><div class="chat-meta">${esc(meta)}</div><div class="chat-bubble">${esc(m.text)}</div></div></div></div>`;
+    }
+    return `<div class="chat-msg user"><div class="chat-meta">${esc(meta)}</div><div class="chat-bubble">${esc(m.text)}</div></div>`;
   }).join('');
   feed.scrollTop = feed.scrollHeight;
 }
@@ -825,24 +956,168 @@ function renderRadarCanvas() {
   const canvas = document.getElementById('radar-canvas');
   if (!canvas) return;
   const ctx = canvas.getContext('2d');
-  const W = canvas.width, H = canvas.height, cx = W / 2, cy = H / 2, R = W / 2 - 12;
+  const W = canvas.width, H = canvas.height;
+  const cx = W / 2, cy = H / 2;
   ctx.clearRect(0, 0, W, H);
-  ctx.strokeStyle = 'rgba(148,163,184,0.22)';
-  ctx.lineWidth = 1;
-  [0.33, 0.66, 1].forEach((k) => { ctx.beginPath(); ctx.arc(cx, cy, R * k, 0, Math.PI * 2); ctx.stroke(); });
-  ctx.beginPath(); ctx.moveTo(cx - R, cy); ctx.lineTo(cx + R, cy); ctx.moveTo(cx, cy - R); ctx.lineTo(cx, cy + R); ctx.stroke();
 
-  const b = stateCache?.bot_state || {};
-  const scale = R / 24;
-  const ents = Array.isArray(b.nearbyEntities) ? b.nearbyEntities : [];
+  const snap = lastMapSnap;
+  const botPos = snap?.pos || stateCache?.bot_state?.pos || null;
+  const radius = Number(snap?.mapRadius || 18);
+  const viewSpan = (radius * 2 + 1) / mapZoom;
+  const cellPx = W / viewSpan;
+  const hud = document.getElementById('map-coord-hud');
+  const pill = document.getElementById('radar-range-pill');
+  if (pill) pill.textContent = `${Math.round(viewSpan)}×${Math.round(viewSpan)}`;
+  if (hud) hud.textContent = botPos ? `${Math.round(botPos.x)}, ${Math.round(botPos.y)}, ${Math.round(botPos.z)}` : '离线地图';
+
+  // Background
+  ctx.fillStyle = '#141c27';
+  ctx.fillRect(0, 0, W, H);
+
+  // Xaero-style top-down pixel terrain with NW elevation hill-shading
+  const surface = Array.isArray(snap?.surfaceMap) ? snap.surfaceMap : [];
+  if (surface.length) {
+    const elev = new Map();
+    for (let i = 0; i < surface.length; i++) {
+      const [dx, dz, ry] = surface[i];
+      elev.set(`${dx},${dz}`, ry);
+    }
+    for (let i = 0; i < surface.length; i++) {
+      const [dx, dz, ry, name] = surface[i];
+      const sx = cx + (dx - 0.5) * cellPx;
+      const sy = cy + (dz - 0.5) * cellPx;
+      if (sx + cellPx < 0 || sx > W || sy + cellPx < 0 || sy > H) continue;
+      const rgb = getMapBlockRgb(name);
+      const yN = elev.has(`${dx},${dz - 1}`) ? elev.get(`${dx},${dz - 1}`) : ry;
+      const yW = elev.has(`${dx - 1},${dz}`) ? elev.get(`${dx - 1},${dz}`) : ry;
+      const slope = (ry - yN) * 0.11 + (ry - yW) * 0.09;
+      let shade = Math.max(0.72, Math.min(1.24, 1.0 + slope));
+      if (name === 'water' || name === 'flowing_water') shade = Math.max(0.84, Math.min(1.1, 0.94 + ry * 0.03));
+      const r = Math.max(0, Math.min(255, Math.round(rgb[0] * shade)));
+      const g = Math.max(0, Math.min(255, Math.round(rgb[1] * shade)));
+      const b = Math.max(0, Math.min(255, Math.round(rgb[2] * shade)));
+      ctx.fillStyle = `rgb(${r},${g},${b})`;
+      ctx.fillRect(Math.floor(sx), Math.floor(sy), Math.ceil(cellPx) + 0.5, Math.ceil(cellPx) + 0.5);
+    }
+    // Subtle 8-block tactical chunk grid overlay
+    ctx.strokeStyle = 'rgba(255,255,255,0.08)';
+    ctx.lineWidth = 1;
+    for (let g = -24; g <= 24; g += 8) {
+      const gx = cx + g * cellPx;
+      const gy = cy + g * cellPx;
+      ctx.beginPath(); ctx.moveTo(gx, 0); ctx.lineTo(gx, H); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(0, gy); ctx.lineTo(W, gy); ctx.stroke();
+    }
+  } else {
+    // Offline/empty subtle tactical grid
+    ctx.strokeStyle = 'rgba(148,163,184,0.14)';
+    ctx.lineWidth = 1;
+    for (let i = 1; i < 6; i++) {
+      const p = (W / 6) * i;
+      ctx.beginPath(); ctx.moveTo(p, 0); ctx.lineTo(p, H); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(0, p); ctx.lineTo(W, p); ctx.stroke();
+    }
+    ctx.strokeStyle = 'rgba(148,163,184,0.22)';
+    ctx.beginPath(); ctx.arc(cx, cy, W * 0.24, 0, Math.PI * 2); ctx.stroke();
+    ctx.beginPath(); ctx.arc(cx, cy, W * 0.42, 0, Math.PI * 2); ctx.stroke();
+  }
+
+  // Breadcrumb trail
+  if (botPos && mapTrail.length > 1) {
+    ctx.strokeStyle = 'rgba(54, 211, 153, 0.72)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    mapTrail.forEach((pt, idx) => {
+      const tx = cx + (pt.x - botPos.x) * cellPx;
+      const ty = cy + (pt.z - botPos.z) * cellPx;
+      if (idx === 0) ctx.moveTo(tx, ty);
+      else ctx.lineTo(tx, ty);
+    });
+    ctx.stroke();
+  }
+
+  // Directional view cone along bot yaw (MC yaw=0 faces +Z south)
+  if (snap && typeof snap.yaw === 'number') {
+    const yaw = snap.yaw;
+    const fx = -Math.sin(yaw);
+    const fz = Math.cos(yaw);
+    const ang = Math.atan2(fz, fx);
+    const grad = ctx.createRadialGradient(cx, cy, 4, cx, cy, cellPx * 7);
+    grad.addColorStop(0, 'rgba(54, 211, 153, 0.34)');
+    grad.addColorStop(1, 'rgba(54, 211, 153, 0.0)');
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    ctx.arc(cx, cy, cellPx * 7, ang - 0.5, ang + 0.5);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  // Shared chests & waypoints
+  if (botPos) {
+    (stateCache?.shared_chests || []).forEach((c) => {
+      const px = cx + (Number(c.x) - botPos.x) * cellPx;
+      const py = cy + (Number(c.z) - botPos.z) * cellPx;
+      if (px < 6 || px > W - 6 || py < 6 || py > H - 6) return;
+      ctx.fillStyle = '#fbbf24';
+      ctx.strokeStyle = '#0f172a';
+      ctx.lineWidth = 1.5;
+      ctx.fillRect(px - 3.5, py - 3.5, 7, 7);
+      ctx.strokeRect(px - 3.5, py - 3.5, 7, 7);
+    });
+    (stateCache?.waypoints || []).forEach((w) => {
+      const px = cx + (Number(w.x) - botPos.x) * cellPx;
+      const py = cy + (Number(w.z) - botPos.z) * cellPx;
+      if (px < 8 || px > W - 8 || py < 8 || py > H - 8) return;
+      ctx.fillStyle = '#a78bfa';
+      ctx.strokeStyle = '#0f172a';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(px, py - 5); ctx.lineTo(px + 4.5, py); ctx.lineTo(px, py + 5); ctx.lineTo(px - 4.5, py);
+      ctx.closePath(); ctx.fill(); ctx.stroke();
+    });
+  }
+
+  // Entities (prefer live map entities, fallback to stateCache.bot_state.nearbyEntities)
+  const ents = Array.isArray(snap?.entities) && snap.entities.length
+    ? snap.entities
+    : (Array.isArray(stateCache?.bot_state?.nearbyEntities) ? stateCache.bot_state.nearbyEntities : []);
   ents.forEach((e) => {
-    const px = cx + Math.max(-R, Math.min(R, Number(e.dx || 0) * scale));
-    const py = cy + Math.max(-R, Math.min(R, Number(e.dz || 0) * scale));
-    ctx.fillStyle = e.kind === 'owner' ? '#38bdf8' : e.kind === 'hostile' ? '#f87171' : e.kind === 'villager' ? '#34d399' : '#fbbf24';
-    ctx.beginPath(); ctx.arc(px, py, 4, 0, Math.PI * 2); ctx.fill();
+    const px = cx + Number(e.dx || 0) * cellPx;
+    const py = cy + Number(e.dz || 0) * cellPx;
+    if (px < 5 || px > W - 5 || py < 5 || py > H - 5) return;
+    const col = e.kind === 'owner' ? '#38bdf8' : e.kind === 'hostile' ? '#f87171' : e.kind === 'warden' ? '#c084fc' : e.kind === 'villager' ? '#34d399' : '#fbbf24';
+    ctx.fillStyle = col;
+    ctx.strokeStyle = 'rgba(10,14,22,0.92)';
+    ctx.lineWidth = 1.8;
+    const r = e.kind === 'owner' ? 5.2 : e.kind === 'warden' ? 5.5 : 4.2;
+    ctx.beginPath(); ctx.arc(px, py, r, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
   });
-  ctx.fillStyle = '#36d399';
-  ctx.beginPath(); ctx.arc(cx, cy, 5, 0, Math.PI * 2); ctx.fill();
+
+  // Click-to-walk ping ring
+  if (mapPing && botPos && Date.now() - mapPing.at < 3000) {
+    const px = cx + (mapPing.x - botPos.x) * cellPx;
+    const py = cy + (mapPing.z - botPos.z) * cellPx;
+    ctx.strokeStyle = '#36d399';
+    ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(px, py, 8, 0, Math.PI * 2); ctx.stroke();
+  }
+
+  // Center marker: Xiaoyi's actual crisp pixelated skin head!
+  ctx.imageSmoothingEnabled = false;
+  if (skinHeadCanvas) {
+    ctx.fillStyle = 'rgba(10,14,22,0.9)';
+    ctx.fillRect(cx - 10, cy - 10, 20, 20);
+    ctx.drawImage(skinHeadCanvas, cx - 8.5, cy - 8.5, 17, 17);
+    ctx.strokeStyle = '#36d399';
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(cx - 9.5, cy - 9.5, 19, 19);
+  } else {
+    ctx.fillStyle = '#36d399';
+    ctx.strokeStyle = '#0f172a';
+    ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(cx, cy, 5.5, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+  }
 }
 
 function renderDiagnostics(st) {
@@ -981,11 +1256,15 @@ async function refreshState() {
     const tod = Number(bot.timeOfDay ?? -1);
     document.getElementById('meta-time').textContent = !connected ? '--' : (tod >= 12541 && tod <= 23458 ? '夜晚' : '白天');
 
-    // Mode highlights
+    // Mode highlights + Stage badge & Brain chip
     document.getElementById('btn-guard')?.classList.toggle('active', Boolean(cfg.bot_guard_enabled));
     document.getElementById('btn-mode-free')?.classList.toggle('active', st.companion_mode === 'free');
     document.getElementById('btn-mode-follow')?.classList.toggle('active', st.companion_mode === 'follow');
     document.querySelectorAll('.scene-pill').forEach((b) => b.classList.toggle('active', b.dataset.preset === st.active_preset));
+    const modeLbl = document.getElementById('stage-mode-label');
+    if (modeLbl) modeLbl.textContent = MODE_ZH[st.companion_mode] || '陪玩跟随';
+    const brainChip = document.getElementById('home-brain-chip');
+    if (brainChip) brainChip.textContent = `${st.model_label || 'Helium'} · ${st.effort_label || '均衡'}`;
 
     // LAN hint
     const lanEl = document.getElementById('lan-detect-pill');
@@ -1441,6 +1720,18 @@ document.addEventListener('keydown', (e) => {
   const curTheme = qTheme || document.documentElement.getAttribute('data-theme') || 'slate';
   setTheme(curTheme, false);
   bindStageClick();
+  const wDrop = document.getElementById('wardrobe-drop-zone');
+  const wModal = document.getElementById('skin-wardrobe-modal');
+  if (wModal && wDrop) {
+    wModal.addEventListener('dragover', (e) => { e.preventDefault(); wDrop.classList.add('dragover'); });
+    wModal.addEventListener('dragleave', () => wDrop.classList.remove('dragover'));
+    wModal.addEventListener('drop', (e) => {
+      e.preventDefault();
+      wDrop.classList.remove('dragover');
+      const file = e.dataTransfer?.files?.[0];
+      if (file && file.name.toLowerCase().endsWith('.png')) uploadCustomSkin(file);
+    });
+  }
 
   const qTab = qParams.get('tab');
   if (qTab && VALID_TABS.has(qTab)) switchTab(qTab);

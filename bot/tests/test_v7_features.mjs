@@ -36,5 +36,7 @@ const hasHiddenInterior = snap.blocks.some((b) => b[0] === 0 && b[1] === -2 && b
 assert.equal(hasHiddenInterior, false, 'fully occluded interior block must be culled');
 const hasOwner = snap.entities.some((e) => e.kind === 'owner' && e.name === 'Steve' && typeof e.yaw === 'number');
 assert.equal(hasOwner, true, 'owner entity with yaw must be included');
+assert.equal(Array.isArray(snap.surfaceMap) && snap.surfaceMap.length >= 49, true, 'top-down surfaceMap must capture surface cells');
+assert.equal(snap.surfaceMap.some((c) => c[0] === 0 && c[1] === 0 && c[3] === 'grass_block'), true, 'center surfaceMap cell must be grass_block');
 
-console.log('ALL v7.0 bot checks passed (2/2)');
+console.log('ALL v7.1 bot checks passed (3/3)');

@@ -1,6 +1,6 @@
-# MC AGY Companion v7.0
+# MC AGY Companion v7.1
 
-> 基于 **Antigravity CLI (`agy`)** + **三套精绘二次元 64×64 Slim 皮肤与衣橱系统** + **Airi × Modrinth 极简控制台（含 `Ctrl+K` 命令面板与 Three.js 真贴图 3D 视野）** + **对话/行动双通道 0 秒打断 + SSE 流式回复 + 分句流水线 Edge-TTS** + **自主陪伴生活与冒险日记** 的 Minecraft 26.2 全能陪玩搭子。
+> 基于 **Antigravity CLI (`agy`)** + **三套精绘二次元 64×64 Slim 皮肤与衣橱系统** + **Airi × Modrinth 极简 4 标签控制台（含 Xaero 风格交互式 2D 像素地形地图 & `Ctrl+K` 命令面板）** + **对话/行动双通道 0 秒打断 + SSE 流式回复 + 分句流水线 Edge-TTS** + **自主陪伴生活与冒险日记** 的 Minecraft 26.2 全能陪玩搭子。
 
 ![Control Panel Preview](assets/panel_preview.png)
 
@@ -14,25 +14,24 @@
 - **随时唤起**：游戏内或桌面随时按 **`Alt+P`**，面板内按 **`Ctrl+K`** 唤起全局模糊搜索命令面板。
 - **托盘菜单**：右键系统托盘图标 → 点击加粗默认项 **`打开独立控制面板 (Alt+P)`**。
 
-## v7.0 核心升级（二次元皮肤重绘 + Airi×Modrinth 减负 UI + 真贴图 3D POV + 双通道流式大脑）
+## v7.1 核心升级（砍掉简陋假 3D → Xaero 交互式 2D 像素地形地图 + 影棚舞台 + 宝石眼皮肤精绘）
 
-- **精绘二次元 64×64 Slim 皮肤与衣橱系统 (`scripts/build_3d_skins.py`, `src/skin_manager.py`)**：
-  - 彻底重绘三套柔和色偏渐变二次元皮肤：**`青柠学院 (mint_3d)`** / **`樱猫卫衣 (sakura_3d)`** / **`星穹魔女 (starry_3d)`**（对应三套 CPM 3D 模型），告别僵硬色块感；
-  - 新增 **晓伊的衣橱**：支持本地 64×64 / 64×32 PNG 皮肤上传（Pillow 校验 + 512KB 上限）、MC 正版用户名一键拉取皮肤（Ashcon + Mojang sessionserver 双回退）、自定义皮肤安全删除。
-- **Airi × Modrinth 极简桌面控制台 (`panel/`)**：
-  - 顶部精简为 52px 导航栏与 5 大标签（`陪伴主页` / `晓伊视角` / `背包与探索` / `蓝图建造` / `设置`），`开发者与联机高级设置` 默认折叠收纳；
-  - **黄金 36% / 64% 陪伴主页**：左侧大尺寸 WebGL `skinview3d` 舞台（全身取景 + 点击挥手气泡互动 + 4 颗核心状态按钮 + 实时音量波形），右侧宽敞 SSE 流式聊天窗 + 单一 MC 26.2 原版 9 格快捷栏；
-  - 全套自定义主题滑块/下拉菜单/开关（零原生浏览器蓝条），新增 **`Ctrl+K` 全局命令面板**（快速切皮肤、触发技能、跳页与换肤色主题）。
-- **Three.js 真贴图 3D 视野 (`晓伊视角` + `panel/pov3d.js`, `src/mc_icons.py`)**：
-  - 离线内置 MIT 许可 `three@0.149.0`（0 CDN），通过本机正版 `26.2.jar` 按需动态拼接 **256×256（16×16）方块贴图图集**（含草地/树叶灰度生物群系着色与樱花树叶保色，零 Mojang 资产入库，缺失 JAR 时自动平滑回退程序化像素纹理）；
-  - 单次合并 `BufferGeometry` + 六面剔除 + sRGB 色彩还原 + 独立半透明水面层（邻水剔除 + 真实 0.12 格岸线落差）+ 体素化实体小人偶与朝向标签；支持 **自由环绕 3D** 与 **第一人称 3D** 视角切换；`bot/src/pov.js` 扫描范围升级至 `radius=10, dy=-4..+7, maxBlocks=900`。
+- **果断移除简陋假 3D `晓伊视角`，升级为 Xaero 风格实时 2D 像素地形地图 (`bot/src/pov.js`, `panel/app.js`)**：
+  - 彻底删除 `pov3d.js` 与 `three.min.js`（减重 ~625 KB），顶部收敛为 **4 个高利用率标签**（`陪伴主页` / `背包与探索` / `蓝图建造` / `设置`）；
+  - 在 `背包与探索` 页将空心雷达升级为 **`37×37` 俯视像素地形地图**：基于 `surfaceMap` 高程差做西北光影山体着色（Hill-shading），真实呈现河流、沙滩、樱花林、橡木林、村庄木屋、农田与石壁；实时绘制晓伊的像素皮肤头像、视野朝向锥、移动轨迹、主人/怪物/监守者/村民/箱子/地标，支持 **`1× / 1.5×` 缩放** 与 **点击地图指挥晓伊走过去**。
+- **二次元皮肤宝石眼精绘与衣橱拖拽导入 (`scripts/build_3d_skins.py`, `src/skin_manager.py`)**：
+  - 重绘三套柔和色偏渐变 64×64 Slim 皮肤：**`青柠学院 (mint_3d)`** / **`樱猫卫衣 (sakura_3d)`** / **`星穹魔女 (starry_3d)`**，升级为带纯白高光的 2×2 二次元宝石眼、柔和无噪点袖口与腿部光影，并强化樱猫卫衣双层粉内耳猫耳轮廓；
+  - **晓伊的衣橱**支持拖拽 PNG 导入（兼容 NameMC / LittleSkin 任意 64×64 皮肤）、MC 正版用户名一键拉取、自定义皮肤安全删除。
+- **Airi × Modrinth 影棚舞台与聊天头像升级 (`panel/`)**：
+  - 左侧 **36% 影棚级 WebGL 舞台**：柔和径向背光 + 透视网格地面 + 左上毛玻璃状态徽章（皮肤名 · 当前模式）+ 悬浮毛玻璃姿态坞（全身取景 + 点击挥手气泡 + 4 颗核心状态按钮 + 实时音量波形）；
+  - 右侧 **64% 宽敞 SSE 流式聊天窗**：每条晓伊消息旁动态显示与当前换肤同步的 **28×28 像素皮肤头像**，场景栏右侧升级为可点击模型芯片（`Helium · Med`），搭配单一 MC 26.2 原版 9 格快捷栏与 **`Ctrl+K` 全局命令面板**；
+  - 全套自定义主题滑块/下拉菜单/开关（零原生浏览器蓝条），`开发者与联机高级设置` 默认折叠收纳。
 - **Voxta × Mindcraft 双通道大脑、流式语音、自主生活与冒险日记**：
-  - **对话与行动线程解耦**：`src/main.py` 分离 `_action_worker_loop` 与取消令牌 `_action_gen`，做任务期间也能随时聊天秒回，`/action {"action":"stop"}` 实现 0 秒级打断；
-  - **SSE 实时推送 + 流式回复 + 分句流水线 TTS**：新增 `/api/events` SSE 通道、`AgyBrain.extract_partial_reply()` 实时推送 `chat_delta`、`Edge-TTS` 按句预取流水线播报并实时输出麦克风/语音波形电平；
+  - **对话与行动线程解耦**：`src/main.py` 分离 `_action_worker_loop` 与取消令牌 `_action_gen`，做任务期间也能随时聊天秒回，`/action {"action":"stop"}` 实现 0 秒级打断（实测 14ms）；
+  - **SSE 实时推送 + 流式回复 + 分句流水线 TTS**：新增 `/api/events` SSE 通道、`AgyBrain.extract_partial_reply()` 实时推送 `chat_delta`、`Edge-TTS` 按句预取流水线播报并实时输出波形电平；
   - **自主陪伴生活 (`free` 模式 + `autonomous_life`)**：空闲时自动拾取掉落物、收割并补种成熟农作物、主人低血量时主动奔赴救主，支持 `/config` 热切换；
-  - **冒险日记记忆 (`journal`)**：自动记录重要经历并注入 `[ADVENTURE_JOURNAL]` 对话上下文，在 `背包与探索` 页直观回看；
-  - **Win32 玻璃悬浮胶囊 HUD 升级 (`src/hud.py`)**：集成 5 柱实时音浪波形与晓伊状态迷你行。
-- **v7.0 全套验证成绩**：Python 回归测试 **50 / 50 PASS**（v4 + v5 + v6 + v7）、Node.js 校验 **6 套全绿**（15 个 Bot JS + 面板 JS）、官方 Mojang **MC 26.2 实机 E2E 5 / 5 PASS**（742 真实方块 POV + `cow_yaw`、真实 `26.2.jar` 256×256 图集、三套内置皮肤、`free` 模式与 `autonomousLife` 热切换、14ms 停机打断、分类理箱 20 件并保留钻石剑）、**8 张无头 Chrome 真 WebGL 截图逐张审计修复**（修复皮肤全身取景、Three.js `sRGBEncoding` 色彩还原、邻水剔除与体素小人偶、背包页 1360×920 排版）。
+  - **冒险日记记忆 (`journal`)** 与 **Win32 玻璃悬浮胶囊 HUD 升级 (`src/hud.py`)**：自动记录重要经历并注入 `[ADVENTURE_JOURNAL]` 上下文；悬浮窗集成 5 柱实时音浪波形。
+- **v7.1 验证成绩**：Python 回归测试 **50 / 50 PASS**（v4 + v5 + v6 + v7）、Node.js 校验 **6 套全绿**（15 个 Bot JS + 面板 JS + `surfaceMap` 检查）、应用自检通过、**7 张无头 Chrome 真 WebGL 截图逐张审计修复**；`e5f7948` 版本已通过官方 Mojang MC 26.2 实机 E2E 5/5。
 
 ## v6.0 已有核心能力（闭环自救 + 原版像素图标 + 生存管家）
 
@@ -148,7 +147,7 @@ mc-agy-companion/
 │   ├── skins/                # 原创 64x64 Slim 皮肤与 4 视角影棚预览
 │   └── cpm/                  # 双套 CPM v1 .cpmproject 3D 模型（含 10 组动作）
 ├── bot/src/                  # 纯 JS Mineflayer 伙伴（index/state/body/equip/reflex/combat/crafting/lumberjack/storage/farming/alchemy/elytra/pov/skills/builder）
-├── panel/                    # Zero-CDN Airi×Modrinth 控制台 + pov3d.js + vendor/{skinview3d,three}
+├── panel/                    # Zero-CDN Airi×Modrinth 4 标签控制台 + vendor/skinview3d.bundle.js
 ├── scripts/                  # setup.ps1 / build_3d_skins.py / setup_cpm.py / setup_viaproxy.py / build_mc_kb.py
 ├── src/                      # main / skin_manager / agent_loop / mc_icons / memory_store / craft_planner / ...
 ├── tests/                    # test_v4_regression.py (26) / test_v5 (7) / test_v6 (9) / test_v7 (8)

@@ -285,7 +285,7 @@ class PanelServer:
                             return self._send_bytes(200, f.read_bytes(), "text/html; charset=utf-8")
                         return self._send_json(404, {"error": "panel/index.html missing"})
 
-                    if p in ("/styles.css", "/app.js", "/pov3d.js"):
+                    if p in ("/styles.css", "/app.js"):
                         f = PANEL_DIR / p.lstrip("/")
                         if f.is_file():
                             ct = "text/css; charset=utf-8" if p.endswith(".css") else "application/javascript; charset=utf-8"

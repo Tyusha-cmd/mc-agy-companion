@@ -258,7 +258,7 @@ def paint_anime_slim_skin(cfg: dict[str, Any]) -> Image.Image:
             _px(img, 8 + x, 8 + y, c)
 
     # Base-layer inner bangs (tapered, natural, NEVER a flat brick)
-    bang_heights = (5, 4, 3, 2, 3, 2, 4, 5)
+    bang_heights = (5, 4, 3, 2, 2, 3, 4, 5)
     for x, bh in enumerate(bang_heights):
         for y in range(bh):
             # Subtle hair halo row across forehead top
@@ -271,29 +271,27 @@ def paint_anime_slim_skin(cfg: dict[str, Any]) -> Image.Image:
     _px(img, 8, 13, H[2]); _px(img, 8, 14, H[1]); _px(img, 8, 15, H[0])
     _px(img, 15, 13, H[2]); _px(img, 15, 14, H[1]); _px(img, 15, 15, H[0])
 
-    # Expressive NameMC Anime Eyes (2x2 sclera+iris at y=12..13, subtle curved lash at y=11)
+    # Sparkling NameMC-style 2x2 Anime Gem Eyes (y=12..13, curved upper lash at y=11)
+    spec_white = _c("#FFFFFF")
     # Viewer-left eye (x=9..10)
-    _px(img, 9, 11, lash)
-    _px(img, 10, 11, _lerp_color(lash, eye_dk, 0.35))
-    _px(img, 9, 12, S["sclera_hi"])
+    _px(img, 9, 11, _lerp_color(S["s2"], lash, 0.35))
+    _px(img, 10, 11, lash)
+    _px(img, 9, 12, spec_white)
     _px(img, 10, 12, eye_dk)
-    _px(img, 9, 13, S["sclera_lo"])
+    _px(img, 9, 13, eye_gl)
     _px(img, 10, 13, eye_hi)
     # Viewer-right eye (x=13..14)
-    _px(img, 13, 11, _lerp_color(lash, eye_dk, 0.35))
-    _px(img, 14, 11, lash)
+    _px(img, 13, 11, lash)
+    _px(img, 14, 11, _lerp_color(S["s2"], lash, 0.35))
     _px(img, 13, 12, eye_dk)
-    _px(img, 14, 12, S["sclera_hi"])
+    _px(img, 14, 12, spec_white)
     _px(img, 13, 13, eye_hi)
-    _px(img, 14, 13, S["sclera_lo"])
-    # Subtle soft lower iris glow pixel on sclera corner for extra sparkle? Wait: keep crisp!
-    # Tiny gentle blush under outer eye corners (NO neon red, NO clown lips!)
+    _px(img, 14, 13, eye_gl)
+    # Clean porcelain bridge + tiny gentle blush + subtle warm smile shadow
+    _px(img, 11, 12, S["s1"]); _px(img, 12, 12, S["s1"])
+    _px(img, 11, 13, S["s0"]); _px(img, 12, 13, S["s0"])
     _px(img, 9, 14, S["blush"])
     _px(img, 14, 14, S["blush"])
-    # Ultra-soft warm nose/upper highlight on bridge
-    _px(img, 11, 13, S["s0"])
-    _px(img, 12, 13, S["s0"])
-    # Tiny barely-there warm tint at mouth spot (no harsh red/pink lipstick!)
     _px(img, 11, 14, _lerp_color(S["s1"], S["blush"], 0.25))
     _px(img, 12, 14, _lerp_color(S["s1"], S["blush"], 0.25))
     # Subtle jaw softness on bottom edge
@@ -348,17 +346,20 @@ def paint_anime_slim_skin(cfg: dict[str, Any]) -> Image.Image:
             _px(img, 40 + x, 3, top[3])
         _px(img, 41, 3, clip[1]); _px(img, 46, 3, clip[1])
     elif style == "sakura":
-        # Adorable soft cat-ear hoodie framing + delicate blush bow
-        # Ear shapes sitting cleanly on upper left/right front overlay & side top
-        _px(img, 40, 8, top[3]); _px(img, 41, 8, clip[2])
-        _px(img, 46, 8, clip[2]); _px(img, 47, 8, top[3])
-        # Side ear peeks (right side: x=33..35, left side: x=52..54)
-        _fill(img, 33, 8, 3, 1, top[3]); _px(img, 34, 8, clip[2])
-        _fill(img, 52, 8, 3, 1, top[3]); _px(img, 53, 8, clip[2])
+        # Crisp unmistakable 2x2 triangular cat ears on front & side head overlay
+        _px(img, 40, 8, H[1]); _px(img, 41, 8, col[0])
+        _px(img, 40, 9, col[0]); _px(img, 41, 9, clip[2])
+        _px(img, 46, 8, col[0]); _px(img, 47, 8, H[1])
+        _px(img, 46, 9, clip[2]); _px(img, 47, 9, col[0])
+        # Matching side ear backing (right side: x=33..34, left side: x=53..54)
+        _px(img, 33, 8, H[1]); _px(img, 34, 8, col[0])
+        _px(img, 33, 9, top[3]); _px(img, 34, 9, clip[2])
+        _px(img, 53, 8, col[0]); _px(img, 54, 8, H[1])
+        _px(img, 53, 9, clip[2]); _px(img, 54, 9, top[3])
         # Cute hood seam ribbon across top overlay
         for x in range(8):
             _px(img, 40 + x, 4, top[2] if x in (0, 7) else top[3])
-        # Cozy side braids / blush pom tufts
+        # Cozy side blush pom tufts
         _px(img, 40, 12, clip[1]); _px(img, 47, 12, clip[1])
     else:  # starry
         # Crisp antique-gold crescent/star hairpin on viewer-right upper hair
@@ -547,16 +548,19 @@ def paint_anime_slim_skin(cfg: dict[str, Any]) -> Image.Image:
         for y in range(12):
             for x in range(14):
                 if y <= 6:
-                    # Cozy long/3-quarter shaded sleeve
+                    # Smooth cozy long/3-quarter shaded sleeve (no vertical stripe noise!)
                     if y == 0:
                         c = sleeve_hi
                     elif y == 6:
                         c = rib[1] if style == "mint" else (cfg["collar_line"] if style == "starry" else col[1])
+                    elif y == 4:
+                        c = _lerp_color(sleeve_md, sleeve_sh, 0.45)
                     elif y == 5:
-                        c = sleeve_sh
+                        c = _lerp_color(sleeve_md, sleeve_sh, 0.85)
+                    elif y in (1, 2) and x == 5:
+                        c = sleeve_hi
                     else:
-                        edge = x in (0, 3, 4, 6, 7, 10, 11, 13)
-                        c = sleeve_sh if (edge and y in (3, 4)) else (sleeve_hi if (y == 1 and not edge) else sleeve_md)
+                        c = sleeve_md
                 elif y == 7:
                     c = top[3] if style != "starry" else col[2]  # soft cuff edge
                 elif y == 8:
@@ -590,13 +594,13 @@ def paint_anime_slim_skin(cfg: dict[str, Any]) -> Image.Image:
                 elif y == 1:
                     c = S["s3"]  # soft skirt shadow on thigh
                 elif y <= 4:
-                    # Warm porcelain thigh with subtle sculpted knee shading (no pink bandage look!)
-                    if is_front and y == 3 and face_x in (1, 2):
-                        c = _lerp_color(S["s1"], S["s2"], 0.6)
-                    elif is_front and y == 2 and face_x in (1, 2):
-                        c = S["s0"]
+                    # Smooth porcelain thigh shading (no harsh horizontal knee highlight bar)
+                    if y == 4 and face_x in (1, 2):
+                        c = _lerp_color(S["s1"], S["s2"], 0.25)
+                    elif face_x in (1, 2):
+                        c = S["s1"]
                     else:
-                        c = S["s1"] if face_x in (1, 2) else S["s2"]
+                        c = _lerp_color(S["s1"], S["s2"], 0.65)
                 elif y == 5:
                     # Thigh-high sock stripe / ribbon cuff!
                     c = cfg["sock_stripe"] if (face_x in (0, 1, 2, 3)) else sock[1]

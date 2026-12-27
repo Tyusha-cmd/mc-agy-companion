@@ -73,6 +73,29 @@ export function buildPovSnapshot(bot, store, opts = {}) {
   candidates.sort((a, b) => a.d2 - b.d2);
   const blocks = candidates.slice(0, maxBlocks).map((c) => [c.dx, c.dy, c.dz, c.name]);
 
+  // Xaero-style top-down surface terrain map (37x37 default)
+  const mapRadius = Math.max(8, Math.min(20, Number(opts.mapRadius ?? 18)));
+  const MAP_IGNORE = new Set([
+    'air', 'cave_air', 'void_air', 'structure_void', 'light',
+    'short_grass', 'tall_grass', 'fern', 'large_fern',
+    'torch', 'wall_torch', 'soul_torch', 'snow',
+  ]);
+  const surfaceMap = [];
+  for (let dx = -mapRadius; dx <= mapRadius; dx++) {
+    for (let dz = -mapRadius; dz <= mapRadius; dz++) {
+      const wx = bx + dx;
+      const wz = bz + dz;
+      for (let wy = by + 16; wy >= by - 14; wy--) {
+        const sb = bot.blockAt?.(new Vec3(wx, wy, wz));
+        if (!sb) continue;
+        const sname = stripNs(sb.name);
+        if (!sname || MAP_IGNORE.has(sname)) continue;
+        surfaceMap.push([dx, dz, wy - by, sname]);
+        break;
+      }
+    }
+  }
+
   // Nearby entities relative to bot position
   const ownerLower = String(store?.config?.owner || '').trim().toLowerCase();
   const entities = [];
@@ -124,6 +147,8 @@ export function buildPovSnapshot(bot, store, opts = {}) {
     food: Math.round(Number(bot.food ?? 20)),
     inDeepDark: Boolean(store?.inDeepDark),
     blocks,
+    surfaceMap,
+    mapRadius,
     entities: entities.slice(0, 36),
     ts: Date.now(),
   };
