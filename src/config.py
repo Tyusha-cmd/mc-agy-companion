@@ -141,13 +141,15 @@ VISION_MODE_ALIASES: dict[str, str] = {
 }
 
 SKIN_VARIANTS: dict[str, str] = {
-    "mint_3d": "3D 薄荷少女",
-    "starry_3d": "3D 星空裙",
+    "mint_3d": "青柠学院",
+    "sakura_3d": "樱猫卫衣",
+    "starry_3d": "星穹魔女",
     "vanilla_2d": "原版 2D 皮肤",
 }
 
 COMPANION_MODES: dict[str, str] = {
     "follow": "陪玩跟随",
+    "free": "自由陪伴",
     "base_keeper": "基地管家",
     "miner": "矿洞搭子",
     "builder": "建筑助手",
@@ -369,6 +371,7 @@ class CompanionConfig:
     wake_words: str = "晓伊,小伊,小艺,xiaoyi"
     ptt_key: str = "ralt"  # "ralt" | "f8" | "caps" | "xbutton1"
     auto_corpse_run: bool = False
+    autonomous_life: bool = True
     panel_theme: str = "slate"  # "slate" | "sakura" | "nebula" | "mint"
     fallback_enabled: bool = False
     fallback_order: list[str] = field(default_factory=lambda: ["deepseek", "glm", "gemini", "custom"])
@@ -473,7 +476,10 @@ def _validate_merged_dict(merged: dict[str, Any]) -> dict[str, Any]:
     merged["vision_mode"] = vm if vm in VISION_MODES else "smart"
 
     sv = str(merged.get("skin_variant") or "mint_3d").strip()
-    merged["skin_variant"] = sv if sv in SKIN_VARIANTS else "mint_3d"
+    if sv in SKIN_VARIANTS or (sv.startswith("custom:") and 2 <= len(sv[7:]) <= 40):
+        merged["skin_variant"] = sv
+    else:
+        merged["skin_variant"] = "mint_3d"
 
     bm = str(merged.get("build_mode") or "precise").lower().strip()
     merged["build_mode"] = bm if bm in ("precise", "survival") else "precise"
@@ -495,6 +501,7 @@ def _validate_merged_dict(merged: dict[str, Any]) -> dict[str, Any]:
     pk = str(merged.get("ptt_key") or "ralt").lower().strip()
     merged["ptt_key"] = pk if pk in PTT_KEYS else "ralt"
     merged["auto_corpse_run"] = bool(merged.get("auto_corpse_run", False))
+    merged["autonomous_life"] = bool(merged.get("autonomous_life", True))
     pt = str(merged.get("panel_theme") or "slate").lower().strip()
     merged["panel_theme"] = pt if pt in PANEL_THEMES else "slate"
 

@@ -60,6 +60,24 @@ def parse_companion_envelope(raw_text: str) -> tuple[str, dict[str, Any]]:
     return cleaned, {}
 
 
+def extract_partial_reply(acc_text: str) -> str:
+    """Safely extract in-progress JSON \"reply\" value from partial streaming text."""
+    txt = (acc_text or "").strip()
+    if not txt:
+        return ""
+    m = re.search(r'"reply"\s*:\s*"((?:[^"\\]|\\.)*)', txt)
+    if not m:
+        return ""
+    raw = m.group(1)
+    # Decode basic JSON escapes without failing on trailing incomplete escape
+    raw = raw.rstrip("\\")
+    try:
+        decoded = json.loads(f'"{raw}"')
+    except Exception:
+        decoded = raw.replace("\\n", " ").replace('\\"', '"')
+    return re.sub(r"[*_`#]+", "", decoded).replace("\n", " ").strip()
+
+
 def _spawn_stdout_reader(proc: subprocess.Popen) -> queue.Queue[str | None]:
     """Read stdout lines on a daemon thread so caller can enforce true non-blocking timeouts."""
     line_q: queue.Queue[str | None] = queue.Queue()
@@ -561,8 +579,13 @@ class AgyBrain:
                 except Exception:
                     pass
 
-    def ask(self, prompt_text: str, timeout_sec: float = 90.0) -> tuple[str, dict[str, Any], dict[str, Any]]:
-        """Send one turn and return (reply_text, control_dict, meta_dict)."""
+    def ask(
+        self,
+        prompt_text: str,
+        timeout_sec: float = 90.0,
+        on_text_delta=None,
+    ) -> tuple[str, dict[str, Any], dict[str, Any]]:
+        """Send one turn and return (reply_text, control_dict, meta_dict). Optionally streams partial reply deltas."""
         with self._lock:
             if self.turn_count >= self.max_turns_before_recycle:
                 self._log(f"Auto-compacting & recycling conversation after {self.turn_count} turns.")
@@ -602,6 +625,9 @@ class AgyBrain:
             usage: dict[str, Any] = {}
             deadline = time.monotonic() + timeout_sec
             line_q = self._stdout_q
+            stream_acc = ""
+            last_emitted_reply = ""
+            last_emit_at = 0.0
 
             while True:
                 remaining = deadline - time.monotonic()
@@ -632,6 +658,28 @@ class AgyBrain:
                     if cid:
                         self.conversation_id = cid
                         self._log(f"Session init: conversation_id={cid}")
+                elif on_text_delta is not None and ev_type in ("assistant", "delta", "content_block_delta", "message_delta", "text"):
+                    chunk = ""
+                    if isinstance(ev.get("text"), str):
+                        chunk = ev["text"]
+                    elif isinstance(ev.get("delta"), str):
+                        chunk = ev["delta"]
+                    elif isinstance(ev.get("delta"), dict) and isinstance(ev["delta"].get("text"), str):
+                        chunk = ev["delta"]["text"]
+                    elif isinstance(ev.get("message"), dict) and isinstance(ev["message"].get("content"), str):
+                        chunk = ev["message"]["content"]
+                    if chunk:
+                        stream_acc += chunk
+                        now_m = time.monotonic()
+                        if now_m - last_emit_at >= 0.06:
+                            partial = extract_partial_reply(stream_acc)
+                            if partial and partial != last_emitted_reply:
+                                last_emitted_reply = partial
+                                last_emit_at = now_m
+                                try:
+                                    on_text_delta(partial)
+                                except Exception:
+                                    pass
                 elif ev_type == "result":
                     res = ev.get("result") or {}
                     cid = res.get("conversation_id")

@@ -64,6 +64,7 @@ from hud import CompanionHUD
 from log_watcher import LogWatcher
 from mc_icons import McIconProvider
 from memory_store import MemoryStore
+from skin_manager import SkinManager
 from bilibili_blueprint import resolve_bilibili_blueprint
 from nl_architect import generate_and_save_blueprint
 from panel_server import PanelServer, launch_panel_window
@@ -303,6 +304,14 @@ class CompanionApp:
         self.memory = MemoryStore()
         self.plan_runner = PlanRunner()
         self.mc_icons = McIconProvider(mc_log_path=self.cfg.mc_log_path)
+        self.skin_manager = SkinManager()
+
+        # v7.0: decoupled action channel + 0s interruption token
+        self._action_q: queue.Queue[dict[str, Any]] = queue.Queue()
+        self._action_gen_lock = threading.Lock()
+        self._action_gen = 0
+        self._action_cancel_event = threading.Event()
+        self._action_busy = False
 
         self.hud = CompanionHUD()
         self.tts = TTSPlayer()
@@ -344,7 +353,15 @@ class CompanionApp:
                 "get_state": self._panel_get_state,
                 "get_logs": self._panel_get_logs,
                 "get_mc_icon": self.mc_icons.get_icon_png,
+                "get_mc_atlas_png": lambda: self.mc_icons.get_block_atlas()[0],
+                "get_mc_atlas_manifest": lambda: self.mc_icons.get_block_atlas()[1],
                 "get_bot_pov": self._panel_get_bot_pov,
+                "get_journal": lambda: self.memory.list_journal(40),
+                "skin_list": self.skin_manager.list_skins,
+                "skin_custom_png": self.skin_manager.get_custom_png,
+                "skin_upload": self._panel_skin_upload,
+                "skin_fetch": self._panel_skin_fetch,
+                "skin_delete": self._panel_skin_delete,
                 "update_config": self._panel_update_config,
                 "command": self._panel_command,
                 "apply_preset": self._panel_apply_preset,
@@ -410,13 +427,219 @@ class CompanionApp:
         return f"✦ {voice_name} · {persona_name}"
 
     def _record_chat(self, role: str, text: str, speaker: str = "", meta: str = "") -> None:
-        self._chat_history.append({
+        item = {
             "role": role,
             "text": text,
             "speaker": speaker or ("你" if role == "user" else "晓伊"),
             "meta": meta,
             "time": datetime.now().strftime("%H:%M:%S"),
+        }
+        self._chat_history.append(item)
+        try:
+            self.panel.events.publish("chat_final", item)
+        except Exception:
+            pass
+
+    def _dispatch_bot_action_async(self, bot_action: dict[str, Any], engine_label: str = "", goal_continue: bool = False) -> None:
+        """Enqueue bot action onto the decoupled action channel and immediately interrupt any prior running action."""
+        b_act = str(bot_action.get("action") or "").lower()
+        if not b_act:
+            return
+        with self._action_gen_lock:
+            self._action_gen += 1
+            my_gen = self._action_gen
+            was_busy = self._action_busy
+            self._action_cancel_event.set()
+            self._action_cancel_event = threading.Event()
+            cancel_ev = self._action_cancel_event
+        if was_busy and b_act not in ("stop",):
+            try:
+                self.bot_bridge.send_action({"action": "stop"})
+            except Exception:
+                pass
+        self._action_q.put({
+            "gen": my_gen,
+            "cancel_ev": cancel_ev,
+            "action": dict(bot_action),
+            "engine_label": engine_label,
+            "goal_continue": goal_continue,
         })
+
+    def _action_worker_loop(self) -> None:
+        """Dedicated background lane for Mineflayer actions + bounded Helium closed-loop self-correction."""
+        while not self._stop_event.is_set():
+            try:
+                job = self._action_q.get(timeout=0.25)
+            except queue.Empty:
+                continue
+            my_gen = int(job["gen"])
+            cancel_ev: threading.Event = job["cancel_ev"]
+            bot_action: dict[str, Any] = job["action"]
+            if cancel_ev.is_set() or my_gen != self._action_gen or not self.bot_bridge.is_connected():
+                continue
+
+            self._action_busy = True
+            try:
+                b_act = str(bot_action.get("action") or "").lower()
+                if b_act == "build_preset":
+                    self._nl_build_preset(str(bot_action.get("target") or ""))
+                    continue
+                if b_act == "build_schematic":
+                    self._nl_build_schematic(str(bot_action.get("target") or ""))
+                    continue
+                if b_act == "build_custom":
+                    self._nl_build_custom(str(bot_action.get("description") or bot_action.get("target") or ""))
+                    continue
+
+                goal_cont = bool(job.get("goal_continue", False))
+                cur_action: dict[str, Any] = bot_action
+                cur_res = self._panel_bot_action(cur_action)
+                max_loop = max(1, min(5, int(self.cfg.agent_loop_max_steps))) if self.cfg.agent_loop_enabled else 0
+                trace: list[dict[str, Any]] = [{
+                    "step": 0,
+                    "action": str(cur_action.get("action") or ""),
+                    "ok": bool(cur_res.get("ok", False)),
+                    "detail": str(cur_res.get("error") or cur_res.get("message") or "")[:120],
+                }]
+                self._agent_loop_state = {"active": False, "step": 0, "max_steps": max_loop, "trace": trace}
+                self.panel.events.publish("loop_step", dict(self._agent_loop_state))
+
+                loop_step = 0
+                while (
+                    self.cfg.agent_loop_enabled
+                    and not self._stop_event.is_set()
+                    and not cancel_ev.is_set()
+                    and my_gen == self._action_gen
+                    and self.bot_bridge.is_connected()
+                    and AgentLoopController.should_continue(cur_action, cur_res, goal_cont, loop_step, max_loop)
+                ):
+                    loop_step += 1
+                    self._agent_loop_state = {
+                        "active": True,
+                        "step": loop_step,
+                        "max_steps": max_loop,
+                        "trace": list(trace),
+                    }
+                    self.panel.events.publish("loop_step", dict(self._agent_loop_state))
+                    fb_bot_ctx = self.bot_bridge.format_state_for_prompt(use_delta=True)
+                    fb_prompt = AgentLoopController.build_feedback_prompt(loop_step, max_loop, cur_action, cur_res, fb_bot_ctx)
+                    self.logger.info(f"AGENT LOOP step={loop_step}/{max_loop} prev={cur_action.get('action')} ok={cur_res.get('ok')}")
+                    fb_reply, fb_ctrl, fb_meta = self.brain.ask(fb_prompt)
+                    if cancel_ev.is_set() or my_gen != self._action_gen or fb_meta.get("status") != "SUCCESS":
+                        break
+                    self._apply_control(fb_ctrl)
+                    fb_action: dict[str, Any] = {}
+                    fb_emote = ""
+                    fb_mem: list[Any] = []
+                    so_fb = fb_meta.get("structured_output")
+                    if isinstance(so_fb, dict):
+                        if isinstance(so_fb.get("bot_action"), dict):
+                            fb_action = so_fb["bot_action"]
+                        if isinstance(so_fb.get("emote"), str):
+                            fb_emote = so_fb["emote"].strip().lower()
+                        if isinstance(so_fb.get("memory_add"), list):
+                            fb_mem = so_fb["memory_add"]
+                    elif fb_meta.get("raw_response"):
+                        r_fb, c_fb, ba_fb, em_fb = parse_full_envelope(str(fb_meta["raw_response"]))
+                        if r_fb and not fb_reply:
+                            fb_reply = r_fb
+                        if c_fb and not fb_ctrl:
+                            self._apply_control(c_fb)
+                        if ba_fb:
+                            fb_action = ba_fb
+                        if em_fb:
+                            fb_emote = em_fb
+                        fb_mem = extract_memory_add(str(fb_meta["raw_response"]))
+                    for m_item in fb_mem[:3]:
+                        if isinstance(m_item, dict) and str(m_item.get("text") or "").strip():
+                            try:
+                                self.memory.add_note(str(m_item["text"]), tag=str(m_item.get("tag") or "记忆"))
+                            except Exception:
+                                pass
+                    if fb_emote and self.cfg.cpm_emotes_enabled:
+                        self.bot_bridge.send_action({"action": "emote", "target": fb_emote})
+                    goal_cont = parse_goal_continue(fb_meta, str(fb_meta.get("raw_response") or ""))
+                    if fb_reply:
+                        self._speak_async_if_idle(fb_reply, engine=f"行动反馈 {loop_step}/{max_loop}")
+                    if not fb_action or not fb_action.get("action") or cancel_ev.is_set() or my_gen != self._action_gen:
+                        break
+                    cur_action = fb_action
+                    fb_act_name = str(cur_action.get("action") or "").lower()
+                    if fb_act_name in ("build_preset", "build_schematic", "build_custom"):
+                        cur_res = {"ok": True, "message": f"已转交建造：{fb_act_name}"}
+                        if fb_act_name == "build_preset":
+                            threading.Thread(target=self._nl_build_preset, args=(str(cur_action.get("target") or ""),), daemon=True).start()
+                        elif fb_act_name == "build_schematic":
+                            threading.Thread(target=self._nl_build_schematic, args=(str(cur_action.get("target") or ""),), daemon=True).start()
+                        else:
+                            threading.Thread(target=self._nl_build_custom, args=(str(cur_action.get("description") or cur_action.get("target") or ""),), daemon=True).start()
+                    else:
+                        cur_res = self._panel_bot_action(cur_action)
+                    trace.append({
+                        "step": loop_step,
+                        "action": fb_act_name,
+                        "ok": bool(cur_res.get("ok", False)),
+                        "detail": str(cur_res.get("error") or cur_res.get("message") or "")[:120],
+                    })
+                self._agent_loop_state = {
+                    "active": False,
+                    "step": loop_step,
+                    "max_steps": max_loop,
+                    "trace": trace[-8:],
+                }
+                self.panel.events.publish("loop_step", dict(self._agent_loop_state))
+            except Exception as e:
+                self.logger.exception(f"Action worker error: {e}")
+            finally:
+                with self._action_gen_lock:
+                    if my_gen == self._action_gen:
+                        self._action_busy = False
+
+    def _telemetry_loop(self) -> None:
+        """Stream lightweight audio waveform levels & HUD companion mini-line (~7 Hz when active)."""
+        last_sent = 0.0
+        last_comp = ""
+        while not self._stop_event.is_set():
+            self._stop_event.wait(0.14)
+            if self._stop_event.is_set():
+                break
+            mic_lvl = float(getattr(self.stt, "current_rms", 0.0)) if self.listening else 0.0
+            tts_lvl = float(getattr(self.tts, "current_level", 0.0)) if self.tts.is_speaking else 0.0
+            awake = bool(self.stt.is_awake_window()) if hasattr(self.stt, "is_awake_window") else False
+            active_lvl = tts_lvl if self.tts.is_speaking else mic_lvl
+            comp_line = ""
+            if self.bot_bridge.is_connected():
+                st = self.bot_bridge.get_state(max_age_sec=1.5)
+                hp = st.get("health")
+                dist = st.get("ownerDistance")
+                task = st.get("activeTask") or {}
+                t_name = str(task.get("name") or "")[:8]
+                parts = []
+                if hp is not None:
+                    parts.append(f"♥{int(round(float(hp)))}/20")
+                if dist is not None:
+                    parts.append(f"{float(dist):.1f}m")
+                if t_name:
+                    parts.append(t_name)
+                comp_line = " · ".join(parts)
+            if self.cfg.hud_enabled and (active_lvl > 0.04 or comp_line != last_comp):
+                last_comp = comp_line
+                try:
+                    self.hud.set_telemetry(audio_level=active_lvl, companion_line=comp_line)
+                except Exception:
+                    pass
+            now = time.monotonic()
+            if self.panel.events.subscriber_count() > 0 and (active_lvl > 0.03 or awake or (now - last_sent > 1.2)):
+                last_sent = now
+                try:
+                    self.panel.events.publish("audio_level", {
+                        "mic": round(mic_lvl, 3),
+                        "tts": round(tts_lvl, 3),
+                        "awake": awake,
+                        "speaking": bool(self.tts.is_speaking),
+                    })
+                except Exception:
+                    pass
 
     def _current_mood(self) -> str:
         st = self.bot_bridge.get_state(max_age_sec=1.5)
@@ -811,7 +1034,13 @@ class CompanionApp:
                     reply, ctrl = r0, c0
                     engine_label = "AGY Eco(持久H-Low)"
                 else:
-                    reply, ctrl, meta = self.brain.ask(prompt)
+                    def _on_delta(partial_txt: str) -> None:
+                        try:
+                            self.panel.events.publish("chat_delta", {"text": partial_txt, "speaker": "晓伊"})
+                        except Exception:
+                            pass
+
+                    reply, ctrl, meta = self.brain.ask(prompt, on_text_delta=_on_delta)
                     engine_label = f"AGY {self._model_short()}"
                 bot_action: dict[str, Any] = {}
                 emote = ""
@@ -872,110 +1101,8 @@ class CompanionApp:
                             pass
 
                 if bot_action and self.bot_bridge.is_connected():
-                    b_act = str(bot_action.get("action") or "").lower()
-                    if b_act == "build_preset":
-                        threading.Thread(target=self._nl_build_preset, args=(str(bot_action.get("target") or ""),), daemon=True).start()
-                    elif b_act == "build_schematic":
-                        threading.Thread(target=self._nl_build_schematic, args=(str(bot_action.get("target") or ""),), daemon=True).start()
-                    elif b_act == "build_custom":
-                        threading.Thread(target=self._nl_build_custom, args=(str(bot_action.get("description") or bot_action.get("target") or ""),), daemon=True).start()
-                    else:
-                        goal_cont = parse_goal_continue(meta, str(meta.get("raw_response") or ""))
-                        cur_action: dict[str, Any] = bot_action
-                        cur_res = self._panel_bot_action(cur_action)
-                        max_loop = max(1, min(5, int(self.cfg.agent_loop_max_steps))) if self.cfg.agent_loop_enabled else 0
-                        trace: list[dict[str, Any]] = [{
-                            "step": 0,
-                            "action": str(cur_action.get("action") or ""),
-                            "ok": bool(cur_res.get("ok", False)),
-                            "detail": str(cur_res.get("error") or cur_res.get("message") or "")[:120],
-                        }]
-                        self._agent_loop_state = {"active": False, "step": 0, "max_steps": max_loop, "trace": trace}
-
-                        if reply:
-                            self._speak_and_display(reply, engine=engine_label)
-                            reply = ""  # Avoid speaking initial reply twice
-
-                        loop_step = 0
-                        while (
-                            self.cfg.agent_loop_enabled
-                            and not self._stop_event.is_set()
-                            and self.bot_bridge.is_connected()
-                            and AgentLoopController.should_continue(cur_action, cur_res, goal_cont, loop_step, max_loop)
-                        ):
-                            loop_step += 1
-                            self._agent_loop_state = {
-                                "active": True,
-                                "step": loop_step,
-                                "max_steps": max_loop,
-                                "trace": list(trace),
-                            }
-                            fb_bot_ctx = self.bot_bridge.format_state_for_prompt(use_delta=True)
-                            fb_prompt = AgentLoopController.build_feedback_prompt(loop_step, max_loop, cur_action, cur_res, fb_bot_ctx)
-                            self.logger.info(f"AGENT LOOP step={loop_step}/{max_loop} prev={cur_action.get('action')} ok={cur_res.get('ok')}")
-                            fb_reply, fb_ctrl, fb_meta = self.brain.ask(fb_prompt)
-                            if fb_meta.get("status") != "SUCCESS":
-                                break
-                            self._apply_control(fb_ctrl)
-                            fb_action: dict[str, Any] = {}
-                            fb_emote = ""
-                            fb_mem: list[Any] = []
-                            so_fb = fb_meta.get("structured_output")
-                            if isinstance(so_fb, dict):
-                                if isinstance(so_fb.get("bot_action"), dict):
-                                    fb_action = so_fb["bot_action"]
-                                if isinstance(so_fb.get("emote"), str):
-                                    fb_emote = so_fb["emote"].strip().lower()
-                                if isinstance(so_fb.get("memory_add"), list):
-                                    fb_mem = so_fb["memory_add"]
-                            elif fb_meta.get("raw_response"):
-                                r_fb, c_fb, ba_fb, em_fb = parse_full_envelope(str(fb_meta["raw_response"]))
-                                if r_fb and not fb_reply:
-                                    fb_reply = r_fb
-                                if c_fb and not fb_ctrl:
-                                    self._apply_control(c_fb)
-                                if ba_fb:
-                                    fb_action = ba_fb
-                                if em_fb:
-                                    fb_emote = em_fb
-                                fb_mem = extract_memory_add(str(fb_meta["raw_response"]))
-                            for m_item in fb_mem[:3]:
-                                if isinstance(m_item, dict) and str(m_item.get("text") or "").strip():
-                                    try:
-                                        self.memory.add_note(str(m_item["text"]), tag=str(m_item.get("tag") or "记忆"))
-                                    except Exception:
-                                        pass
-                            if fb_emote and self.cfg.cpm_emotes_enabled:
-                                self.bot_bridge.send_action({"action": "emote", "target": fb_emote})
-                            goal_cont = parse_goal_continue(fb_meta, str(fb_meta.get("raw_response") or ""))
-                            if fb_reply:
-                                self._speak_and_display(fb_reply, engine=f"AGY 闭环 {loop_step}/{max_loop}")
-                            if not fb_action or not fb_action.get("action"):
-                                break
-                            cur_action = fb_action
-                            fb_act_name = str(cur_action.get("action") or "").lower()
-                            if fb_act_name in ("build_preset", "build_schematic", "build_custom"):
-                                cur_res = {"ok": True, "message": f"已转交建造：{fb_act_name}"}
-                                if fb_act_name == "build_preset":
-                                    threading.Thread(target=self._nl_build_preset, args=(str(cur_action.get("target") or ""),), daemon=True).start()
-                                elif fb_act_name == "build_schematic":
-                                    threading.Thread(target=self._nl_build_schematic, args=(str(cur_action.get("target") or ""),), daemon=True).start()
-                                else:
-                                    threading.Thread(target=self._nl_build_custom, args=(str(cur_action.get("description") or cur_action.get("target") or ""),), daemon=True).start()
-                            else:
-                                cur_res = self._panel_bot_action(cur_action)
-                            trace.append({
-                                "step": loop_step,
-                                "action": fb_act_name,
-                                "ok": bool(cur_res.get("ok", False)),
-                                "detail": str(cur_res.get("error") or cur_res.get("message") or "")[:120],
-                            })
-                        self._agent_loop_state = {
-                            "active": False,
-                            "step": loop_step,
-                            "max_steps": max_loop,
-                            "trace": trace[-8:],
-                        }
+                    goal_cont = parse_goal_continue(meta, str(meta.get("raw_response") or ""))
+                    self._dispatch_bot_action_async(bot_action, engine_label=engine_label, goal_continue=goal_cont)
                 if emote and self.bot_bridge.is_connected() and self.cfg.cpm_emotes_enabled:
                     self.bot_bridge.send_action({"action": "emote", "target": emote})
 
@@ -1048,8 +1175,12 @@ class CompanionApp:
                                 f"阵亡于 ({int(round(wp.get('x',0)))},{int(round(wp.get('y',0)))},{int(round(wp.get('z',0)))})",
                                 tag="阵亡", importance=4,
                             )
+                            self.memory.add_journal("death", "晓伊意外阵亡", f"坐标 ({int(round(wp.get('x',0)))}, {int(round(wp.get('y',0)))}, {int(round(wp.get('z',0)))})", pos=wp)
                         if kind == "build_done" and txt:
                             self.memory.add_note(txt, tag="建造", importance=3)
+                            self.memory.add_journal("build", "蓝图建造完成", txt)
+                        if kind in ("dimension_change", "villager_found", "mlg_save", "owner_low_hp") and txt:
+                            self.memory.add_journal(kind, txt)
 
                         if kind in ("permission_warn", "build_missing", "build_error", "plan_failed"):
                             self._notify(f"⚠ {txt}", chime="error", color="#F59E0B")
@@ -1161,6 +1292,8 @@ class CompanionApp:
             "bot_state": bot_state,
             "build_checkpoint": BotBridge.get_checkpoint_summary(),
             "memory_notes": self.memory.list_notes(),
+            "journal": self.memory.list_journal(30),
+            "skins": self.skin_manager.list_skins(),
             "waypoints": self.memory.list_waypoints(),
             "shared_chests": self.memory.list_chests(),
             "craft_suggestions": self.memory.compute_craft_suggestions(bot_inv=bot_st.get("inventory"), chest_totals=chest_totals, limit=5),
@@ -1290,6 +1423,9 @@ class CompanionApp:
                     push_bot = True
             elif k == "survival_reflexes":
                 self.cfg.survival_reflexes = bool(v)
+                push_bot = True
+            elif k == "autonomous_life":
+                self.cfg.autonomous_life = bool(v)
                 push_bot = True
             elif k == "proactive_interval_sec":
                 self.cfg.proactive_interval_sec = max(15, min(300, int(v)))
@@ -1519,14 +1655,37 @@ class CompanionApp:
         return out
 
     def _panel_skin_switch(self, body: dict[str, Any]) -> dict[str, Any]:
-        variant = str(body.get("variant") or "mint_3d")
-        if variant not in SKIN_VARIANTS:
+        variant = str(body.get("variant") or "mint_3d").strip()
+        if not self.skin_manager.is_valid_variant(variant) and variant not in SKIN_VARIANTS:
             return {"ok": False, "error": "不支持的皮肤方案"}
         self.cfg.skin_variant = variant
         save_config(self.cfg)
         if self.bot_bridge.is_connected():
             self.bot_bridge.send_action({"action": "set_skin", "target": variant})
-        return {"ok": True, "message": f"已切换到「{SKIN_VARIANTS[variant]}」"}
+        label = SKIN_VARIANTS.get(variant) or variant.replace("custom:", "")
+        return {"ok": True, "variant": variant, "message": f"已切换到「{label}」"}
+
+    def _panel_skin_upload(self, body: dict[str, Any]) -> dict[str, Any]:
+        name = str(body.get("name") or "my_skin").strip()
+        data_b64 = str(body.get("data_b64") or "")
+        model = str(body.get("model") or "slim")
+        info = self.skin_manager.save_uploaded_skin(name, data_b64, model=model)
+        return {"ok": True, "skin": info, "skins": self.skin_manager.list_skins(), "message": f"已导入皮肤「{info['label']}」"}
+
+    def _panel_skin_fetch(self, body: dict[str, Any]) -> dict[str, Any]:
+        username = str(body.get("username") or "").strip()
+        info = self.skin_manager.fetch_mojang_skin(username)
+        return {"ok": True, "skin": info, "skins": self.skin_manager.list_skins(), "message": f"已拉取正版皮肤「{username}」"}
+
+    def _panel_skin_delete(self, body: dict[str, Any]) -> dict[str, Any]:
+        sid = str(body.get("id") or "").strip()
+        ok = self.skin_manager.delete_custom_skin(sid)
+        if not ok:
+            return {"ok": False, "error": "内置皮肤不可删除，或文件不存在"}
+        if self.cfg.skin_variant == sid:
+            self.cfg.skin_variant = "mint_3d"
+            save_config(self.cfg)
+        return {"ok": True, "skins": self.skin_manager.list_skins(), "message": "已删除自定义皮肤"}
 
     def _panel_setup_cpm(self, _body: dict[str, Any]) -> dict[str, Any]:
         res = subprocess.run(
@@ -1771,6 +1930,8 @@ class CompanionApp:
             self.stt.set_listening(self.listening)
             self.stt.start()
             threading.Thread(target=self._worker_loop, name="mc-worker", daemon=True).start()
+            threading.Thread(target=self._action_worker_loop, name="mc-action-worker", daemon=True).start()
+            threading.Thread(target=self._telemetry_loop, name="mc-telemetry", daemon=True).start()
             threading.Thread(target=self._watcher_loop, name="mc-watcher", daemon=True).start()
 
             failed_keys = [k for k, ok in regs.items() if not ok]
@@ -1791,7 +1952,7 @@ class CompanionApp:
             if self._did_shutdown:
                 return
             self._did_shutdown = True
-        self.logger.info("Shutting down MC AGY Companion v6.0...")
+        self.logger.info("Shutting down MC AGY Companion v7.0...")
         self._stop_event.set()
         self.bot_bridge.disconnect()
         self.panel.stop()

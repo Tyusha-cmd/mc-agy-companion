@@ -2,7 +2,7 @@
 
 export const SAFE_ID_RE = /^[a-z0-9_]+$/;
 export const SAFE_USER_RE = /^[A-Za-z0-9_]{1,16}$/;
-export const VALID_COMPANION_MODES = new Set(['follow', 'base_keeper', 'miner', 'builder', 'guard']);
+export const VALID_COMPANION_MODES = new Set(['follow', 'free', 'base_keeper', 'miner', 'builder', 'guard']);
 
 export function stripNs(id) {
   const s = String(id || '').trim().toLowerCase();
@@ -35,6 +35,7 @@ export class BotStateStore {
       skinVariant: String(config.skinVariant || 'mint_3d'),
       cpmEmotesEnabled: Boolean(config.cpmEmotesEnabled ?? true),
       survivalReflexes: Boolean(config.survivalReflexes ?? true),
+      autonomousLife: Boolean(config.autonomousLife ?? true),
       autoCorpseRun: Boolean(config.autoCorpseRun ?? false),
       companionMode: VALID_COMPANION_MODES.has(modeRaw) ? modeRaw : 'follow',
     };

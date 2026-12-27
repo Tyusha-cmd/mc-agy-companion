@@ -422,6 +422,27 @@ def _draw_equalizer(draw: ImageDraw.ImageDraw, x0: int, cy: int, color_hex: str,
     return 4 * bar_w + 3 * gap
 
 
+def _draw_live_waveform(
+    draw: ImageDraw.ImageDraw,
+    x0: int,
+    cy: int,
+    color_hex: str,
+    level: float,
+    phase_t: float,
+    bar_w: int = 5,
+    gap: int = 3,
+    max_h: int = 16,
+) -> int:
+    lvl = max(0.08, min(1.0, float(level)))
+    for i in range(5):
+        envelope = 0.55 + 0.45 * math.sin(phase_t * 10.0 + i * 1.15)
+        center_weight = 1.0 - abs(i - 2) * 0.22
+        bh = max(4, int(max_h * lvl * envelope * center_weight))
+        bx = x0 + i * (bar_w + gap)
+        draw.rounded_rectangle([bx, cy - bh // 2, bx + bar_w, cy + bh // 2], radius=bar_w // 2, fill=_rgba(color_hex, 245))
+    return 5 * bar_w + 4 * gap
+
+
 def render_status_capsule(
     status_label: str,
     freq_chip: str,
@@ -429,8 +450,10 @@ def render_status_capsule(
     phase: str,
     accent_hex: str,
     phase_t: float,
+    audio_level: float = 0.0,
+    companion_line: str = "",
 ) -> Image.Image:
-    """Render top-right frosted glass status capsule (returns 1x RGBA Image)."""
+    """Render top-right frosted glass status capsule with live waveform & optional companion mini-line."""
     f_status = _load_font(True, 14 * SS)
     f_chip = _load_font(True, 11 * SS)
     f_model = _load_font(False, 11 * SS)
@@ -438,8 +461,9 @@ def render_status_capsule(
     w_status = _text_width(f_status, status_label)
     w_freq = _text_width(f_chip, freq_chip) + 18 * SS if freq_chip else 0
     w_model = _text_width(f_model, model_chip) + 18 * SS if model_chip else 0
+    w_comp = _text_width(f_model, companion_line) if companion_line else 0
 
-    ind_w = 24 * SS if phase == "speaking" else (26 * SS if phase == "thinking" else 20 * SS)
+    ind_w = 26 * SS if phase in ("speaking", "thinking") else (28 * SS if (phase == "listening" and audio_level > 0.08) else 20 * SS)
     pad_l = 16 * SS
     pad_r = 14 * SS
     gap_sm = 8 * SS
@@ -451,25 +475,31 @@ def render_status_capsule(
         inner_w += gap_sm + w_model
     inner_w += pad_r
 
+    if companion_line:
+        inner_w = max(inner_w, pad_l + w_comp + pad_r)
+
     card_w = int(math.ceil(inner_w / SS))
-    card_h = 40
+    card_h = 58 if companion_line else 40
     canvas, cx0, cy0 = _make_glass_card(
         card_w,
         card_h,
-        radius=20,
+        radius=18 if companion_line else 20,
         accent_hex=accent_hex,
-        rim_alpha=125 if phase != "muted" else 85,
+        rim_alpha=135 if phase != "muted" else 85,
         shadow_alpha=130,
         shadow_blur=9,
         ambient_glow=(phase != "muted"),
     )
     d = ImageDraw.Draw(canvas)
-    mid_y = cy0 + (card_h * SS) // 2
+    mid_y = cy0 + ((36 if companion_line else card_h) * SS) // 2
 
     # Animated indicator on the left
     ind_x = cx0 + pad_l
     if phase == "speaking":
-        _draw_equalizer(d, ind_x + 2, mid_y, accent_hex, phase_t, bar_w=3 * SS, gap=2 * SS + 1, max_h=16 * SS)
+        if audio_level > 0.05:
+            _draw_live_waveform(d, ind_x + 1, mid_y, accent_hex, audio_level, phase_t, bar_w=2 * SS + 1, gap=2 * SS, max_h=16 * SS)
+        else:
+            _draw_equalizer(d, ind_x + 2, mid_y, accent_hex, phase_t, bar_w=3 * SS, gap=2 * SS + 1, max_h=16 * SS)
     elif phase == "thinking":
         for i in range(3):
             bounce = math.sin(phase_t * 5.2 - i * 0.9)
@@ -478,14 +508,17 @@ def render_status_capsule(
             a = int(170 + 85 * (0.5 + 0.5 * bounce))
             d.ellipse([dot_x - 3 * SS, mid_y - 3 * SS + dy, dot_x + 3 * SS, mid_y + 3 * SS + dy], fill=_rgba(accent_hex, a))
     elif phase == "listening":
-        s = 0.5 + 0.5 * math.sin(phase_t * 3.0)
-        ox = ind_x + 8 * SS
-        _draw_radial_glow(canvas, ox, mid_y, int((11 + 4 * s) * SS), accent_hex, peak_alpha=int(95 + 70 * s))
-        d = ImageDraw.Draw(canvas)
-        ring_r = int((6.5 + 2.5 * s) * SS)
-        d.ellipse([ox - ring_r, mid_y - ring_r, ox + ring_r, mid_y + ring_r], outline=_rgba(accent_hex, int(110 + 90 * s)), width=2)
-        dot_r = int(4.5 * SS)
-        d.ellipse([ox - dot_r, mid_y - dot_r, ox + dot_r, mid_y + dot_r], fill=_rgba(accent_hex, 255))
+        if audio_level > 0.08:
+            _draw_live_waveform(d, ind_x + 1, mid_y, accent_hex, audio_level, phase_t, bar_w=2 * SS + 1, gap=2 * SS, max_h=15 * SS)
+        else:
+            s = 0.5 + 0.5 * math.sin(phase_t * 3.0)
+            ox = ind_x + 8 * SS
+            _draw_radial_glow(canvas, ox, mid_y, int((11 + 4 * s) * SS), accent_hex, peak_alpha=int(95 + 70 * s))
+            d = ImageDraw.Draw(canvas)
+            ring_r = int((6.5 + 2.5 * s) * SS)
+            d.ellipse([ox - ring_r, mid_y - ring_r, ox + ring_r, mid_y + ring_r], outline=_rgba(accent_hex, int(110 + 90 * s)), width=2)
+            dot_r = int(4.5 * SS)
+            d.ellipse([ox - dot_r, mid_y - dot_r, ox + dot_r, mid_y + dot_r], fill=_rgba(accent_hex, 255))
     else:
         ox = ind_x + 8 * SS
         dot_r = int(4.5 * SS)
@@ -518,6 +551,11 @@ def render_status_capsule(
             width=1,
         )
         d.text((cur_x + w_model / 2, mid_y), model_chip, font=f_model, fill=(203, 213, 225, 235), anchor="mm")
+
+    if companion_line:
+        line_y = cy0 + 44 * SS
+        d.line([(cx0 + pad_l, cy0 + 34 * SS), (cx0 + card_w * SS - pad_r, cy0 + 34 * SS)], fill=(255, 255, 255, 20), width=1)
+        d.text((cx0 + pad_l, line_y), companion_line, font=f_model, fill=(210, 222, 236, 235), anchor="lm")
 
     return canvas.resize((card_w + SHADOW_PAD * 2, card_h + SHADOW_PAD * 2), Image.Resampling.LANCZOS)
 
@@ -923,6 +961,8 @@ class CompanionHUD:
         self._status_model = "Helium Med"
         self._status_phase = "muted"
         self._status_accent = "#64748B"
+        self._status_audio_level = 0.0
+        self._status_companion_line = ""
         self._status_dirty = True
         self._last_status_anim = 0.0
 
@@ -980,6 +1020,9 @@ class CompanionHUD:
         phase: str | None = None,
     ) -> None:
         self._q.put(("status", (text, border_color, dot_color or border_color, pulse, phase)))
+
+    def set_telemetry(self, audio_level: float = 0.0, companion_line: str = "") -> None:
+        self._q.put(("telemetry", (float(audio_level or 0.0), str(companion_line or "")[:48])))
 
     def show_toast(self, text: str, duration_ms: int = 2600, border_color: str = "#38BDF8") -> None:
         self._q.put(("toast", (text, duration_ms, border_color)))
@@ -1075,6 +1118,13 @@ class CompanionHUD:
                 self._status_phase = phase
                 self._status_accent = dot if phase != "muted" else "#64748B"
                 self._status_dirty = True
+            elif kind == "telemetry":
+                lvl, cline = args
+                changed = (cline != self._status_companion_line) or (abs(lvl - self._status_audio_level) > 0.05)
+                self._status_audio_level = max(0.0, min(1.0, lvl))
+                self._status_companion_line = cline
+                if changed:
+                    self._status_dirty = True
             elif kind == "toast":
                 text, dur_ms, accent = args
                 self._toast_img = render_toast_pill(text, accent)
@@ -1146,6 +1196,8 @@ class CompanionHUD:
                     self._status_phase,
                     self._status_accent,
                     phase_t,
+                    audio_level=self._status_audio_level,
+                    companion_line=self._status_companion_line,
                 )
                 x = self._screen_w - img.width - 8
                 y = 6

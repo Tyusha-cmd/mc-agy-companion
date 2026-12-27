@@ -128,6 +128,13 @@ class VoiceListener:
         self._last_awake_mono: float = 0.0
         self._ptt_buf: list[np.ndarray] = []
         self._ptt_was_down: bool = False
+        # v7.0: smoothed live mic energy & wake-window state for HUD/panel waveform
+        self.current_rms: float = 0.0
+
+    def is_awake_window(self) -> bool:
+        if self.trigger_mode != "wake_word":
+            return False
+        return bool(self._last_awake_mono and (time.monotonic() - self._last_awake_mono) <= self.wake_window_sec)
 
     def configure_trigger(self, mode: str = "continuous", wake_words: str = "", ptt_key: str = "ralt") -> None:
         m = str(mode or "continuous").lower().strip()
@@ -271,6 +278,11 @@ class VoiceListener:
                     if self.trigger_mode == "ptt":
                         down = is_ptt_pressed(self.ptt_key)
                         if down:
+                            rms_p = float(np.sqrt(np.mean(block * block)))
+                            self.current_rms = 0.6 * self.current_rms + 0.4 * min(1.0, rms_p * 14.0)
+                        else:
+                            self.current_rms *= 0.72
+                        if down:
                             if not self._ptt_was_down and self.is_tts_speaking():
                                 self.on_barge_in()
                             self._ptt_was_down = True
@@ -291,6 +303,8 @@ class VoiceListener:
                         continue
 
                     rms = float(np.sqrt(np.mean(block * block)))
+                    lvl = min(1.0, rms * 14.0)
+                    self.current_rms = 0.65 * self.current_rms + 0.35 * lvl
                     # While TTS is speaking, require stronger RMS to reduce speaker echo self-triggering
                     if self.is_tts_speaking():
                         if rms < 0.045:
@@ -345,4 +359,5 @@ class VoiceListener:
                         pass
             if not self._stop_event.is_set():
                 self._stop_event.wait(3.0)
+        self.current_rms = 0.0
         self.mic_ready = False

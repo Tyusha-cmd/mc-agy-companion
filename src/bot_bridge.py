@@ -374,6 +374,7 @@ class BotBridge:
                 "autoSleep": cfg.bot_auto_sleep,
                 "autoEat": cfg.bot_auto_eat,
                 "survivalReflexes": cfg.survival_reflexes,
+                "autonomousLife": cfg.autonomous_life,
                 "companionMode": cfg.companion_mode,
                 "skinVariant": cfg.skin_variant,
                 "cpmEmotesEnabled": cfg.cpm_emotes_enabled,

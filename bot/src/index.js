@@ -390,7 +390,7 @@ const server = http.createServer(async (req, res) => {
       if (!bodyRes.ok) return sendJson(res, bodyRes.status, { ok: false, error: bodyRes.error });
       const data = bodyRes.data;
       if ('owner' in data && typeof data.owner === 'string') store.config.owner = data.owner.trim();
-      for (const k of ['guardEnabled', 'autoTorch', 'autoSleep', 'autoEat', 'cpmEmotesEnabled', 'survivalReflexes', 'autoCorpseRun']) {
+      for (const k of ['guardEnabled', 'autoTorch', 'autoSleep', 'autoEat', 'cpmEmotesEnabled', 'survivalReflexes', 'autonomousLife', 'autoCorpseRun']) {
         if (k in data) store.config[k] = Boolean(data[k]);
       }
       if ('skinVariant' in data && typeof data.skinVariant === 'string') {

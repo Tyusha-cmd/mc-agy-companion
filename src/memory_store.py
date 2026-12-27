@@ -22,6 +22,7 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 DEFAULT_STORE_PATH = ROOT_DIR / "runtime" / "memory_store.json"
 MAX_NOTES = 80
 MAX_CHESTS = 160
+MAX_JOURNAL = 120
 
 
 def _tokenize_for_match(text: str) -> set[str]:
@@ -63,10 +64,11 @@ class MemoryStore:
         self._lock = threading.RLock()
         self.world_key: str = "default"
         self._data: dict[str, Any] = {
-            "version": 4,
+            "version": 7,
             "notes": [],
             "waypoints": [],
             "chests": [],
+            "journal": [],
         }
         self._load()
 
@@ -84,10 +86,11 @@ class MemoryStore:
                 if not isinstance(raw, dict):
                     return
                 self._data = {
-                    "version": int(raw.get("version") or 4),
+                    "version": int(raw.get("version") or 7),
                     "notes": [n for n in (raw.get("notes") or []) if isinstance(n, dict)],
                     "waypoints": [w for w in (raw.get("waypoints") or []) if isinstance(w, dict)],
                     "chests": [c for c in (raw.get("chests") or []) if isinstance(c, dict)],
+                    "journal": [j for j in (raw.get("journal") or []) if isinstance(j, dict)],
                 }
             except Exception:
                 # Preserve unreadable file as .corrupt backup instead of wiping silently
@@ -215,7 +218,55 @@ class MemoryStore:
                 for w in waypoints[:8]
             ]
             lines.append("[WAYPOINTS] " + " | ".join(wp_strs))
+        with self._lock:
+            journal = list(self._data.get("journal") or [])
+        if journal:
+            recent_j = sorted(journal, key=lambda x: float(x.get("ts") or 0), reverse=True)[:3]
+            j_lines = [f"- {j.get('title')}" + (f"（{j.get('detail')}）" if j.get("detail") else "") for j in recent_j]
+            lines.append("[ADVENTURE_JOURNAL]\n" + "\n".join(j_lines))
         return "\n".join(lines)
+
+    # ---------- Adventure Journal (v7.0 episodic milestones) ----------
+
+    def add_journal(
+        self,
+        event_type: str,
+        title: str,
+        detail: str = "",
+        pos: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        clean_title = str(title or "").strip()[:80]
+        if not clean_title:
+            return {}
+        now = time.time()
+        entry: dict[str, Any] = {
+            "id": uuid.uuid4().hex[:10],
+            "type": str(event_type or "milestone").strip()[:24],
+            "title": clean_title,
+            "detail": str(detail or "").strip()[:160],
+            "pos": (
+                {"x": int(round(float(pos["x"]))), "y": int(round(float(pos["y"]))), "z": int(round(float(pos["z"])))}
+                if isinstance(pos, dict) and {"x", "y", "z"}.issubset(pos.keys())
+                else None
+            ),
+            "ts": now,
+        }
+        with self._lock:
+            j_list: list[dict[str, Any]] = self._data.setdefault("journal", [])
+            # Avoid duplicate spam within 12 seconds for identical title
+            if j_list and j_list[-1].get("title") == clean_title and (now - float(j_list[-1].get("ts") or 0)) < 12.0:
+                return dict(j_list[-1])
+            j_list.append(entry)
+            if len(j_list) > MAX_JOURNAL:
+                del j_list[:-MAX_JOURNAL]
+            self._save_locked()
+            return dict(entry)
+
+    def list_journal(self, limit: int = 30) -> list[dict[str, Any]]:
+        with self._lock:
+            items = list(self._data.get("journal") or [])
+        items.sort(key=lambda x: float(x.get("ts") or 0), reverse=True)
+        return [dict(x) for x in items[: max(1, min(120, int(limit)))]]
 
     # ---------- Named Waypoints ----------
 

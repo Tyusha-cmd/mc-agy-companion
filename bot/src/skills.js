@@ -423,7 +423,7 @@ export class CompanionSkills {
       return { ok: false, error: `不支持的伙伴模式: ${m}` };
     }
     this.store.config.companionMode = m;
-    if (m === 'follow') {
+    if (m === 'follow' || m === 'free') {
       this.followOwner();
     } else if (m === 'guard') {
       this.store.config.guardEnabled = true;
@@ -435,6 +435,7 @@ export class CompanionSkills {
     }
     const labels = {
       follow: '陪玩跟随',
+      free: '自由陪伴',
       base_keeper: '基地管家',
       miner: '矿洞搭子',
       builder: '建筑助手',
@@ -1269,6 +1270,52 @@ export class CompanionSkills {
       if (home && home.dimension === String(bot.game?.dimension || 'minecraft:overworld')) {
         if (bot.entity.position.distanceTo(new Vec3(home.x, home.y, home.z)) > 14) {
           this.gotoWaypoint(home);
+        }
+      }
+    }
+
+    // 4.5 v7.0 Autonomous Life micro-behaviors (low-HP rescue + idle pickup/mature crop tending)
+    if (
+      this.store.config.autonomousLife !== false &&
+      !isBuilding &&
+      !this.store.inDeepDark &&
+      !this.store.activeTask &&
+      !isNight
+    ) {
+      const ownerInfo = this.store.findOwnerEntity(bot);
+      // Instant protective rush when owner drops low HP
+      if (ownerInfo && Number(ownerInfo.entity.health ?? 20) <= 10 && now - (this._lastRescueAt || 0) > 15000) {
+        const dOwner = bot.entity.position.distanceTo(ownerInfo.entity.position);
+        if (dOwner <= 24) {
+          this._lastRescueAt = now;
+          this.store.config.guardEnabled = true;
+          bot.pathfinder?.setGoal?.(new goals.GoalFollow(ownerInfo.entity, 2), true);
+          this.store.emitEvent('owner_low_hp', `主人血量偏低（${Math.round(ownerInfo.entity.health ?? 10)} HP），我立刻贴身护卫啦！`);
+        }
+      } else if ((cMode === 'free' || cMode === 'base_keeper') && now - (this._lastLifeAt || 0) > 18000) {
+        this._lastLifeAt = now;
+        const pos = bot.entity.position;
+        const nearDrop = Object.values(bot.entities || {}).find((e) => {
+          if (!e || !e.position) return false;
+          const n = stripNs(e.name || e.type || '');
+          return n === 'item' && pos.distanceTo(e.position) <= 5.5;
+        });
+        if (nearDrop) {
+          bot.pathfinder?.setGoal?.(new goals.GoalNear(nearDrop.position.x, nearDrop.position.y, nearDrop.position.z, 1), true);
+        } else {
+          const matureCrop = bot.findBlock?.({
+            matching: (blk) => {
+              if (!blk) return false;
+              const n = stripNs(blk.name);
+              if (!['wheat', 'carrots', 'potatoes'].includes(n)) return false;
+              const props = blk.getProperties?.() || {};
+              return Number(props.age ?? blk.metadata ?? 0) >= 7;
+            },
+            maxDistance: 8,
+          });
+          if (matureCrop) {
+            this.farmCrops(4).catch(() => {});
+          }
         }
       }
     }

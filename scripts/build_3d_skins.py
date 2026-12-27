@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Generate Xiaoyi's crisp 64x64 Minecraft Slim skins, 4-angle studio previews,
-and valid CPM v1 `.cpmproject` 3D models matching assets/avatar.png.
+"""Generate Xiaoyi's high-craft 64x64 Minecraft Slim anime skins, studio previews,
+and valid CPM v1 `.cpmproject` 3D models.
 
-Variants:
-  1. mint_3d    : Ice-mint bob hair + emerald diamond hairclip + white/mint headset + sailor tunic + 3D ribbons & pleated skirt
-  2. starry_3d  : Ice-mint bob hair + glowing star hairclip + deep indigo-starlight dress + twin flowing star ribbons
+Variants (v7.0 — complete pixel-art overhaul):
+  1. mint_3d    : 青柠学院 (Soft ivory-silver -> muted sage-mint hair, cream cardigan over slate-navy sailor dress)
+  2. sakura_3d  : 樱猫卫衣 (Milk-tea rose-blonde hair, cat-ear pastel hoodie, cozy denim skirt & mocha boots)
+  3. starry_3d  : 星穹魔女 (Midnight indigo -> glacier blue long hair, antique-gold capelet & starry layered skirt)
 """
 
 from __future__ import annotations
@@ -12,331 +13,630 @@ from __future__ import annotations
 import base64
 import io
 import json
-import math
 import zipfile
 from pathlib import Path
 from typing import Any
 
-from PIL import Image, ImageDraw, ImageFilter
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 SKINS_DIR = ROOT_DIR / "assets" / "skins"
 CPM_DIR = ROOT_DIR / "assets" / "cpm"
 
-# ---------------- Color palettes (matching assets/avatar.png) ----------------
+RGBA = tuple[int, int, int, int]
 
-MINT_PALETTE = {
-    "hair_hi": (218, 250, 248, 255),
-    "hair_mid": (176, 232, 232, 255),
-    "hair_sh": (128, 198, 206, 255),
-    "hair_dp": (92, 160, 174, 255),
-    "skin": (255, 232, 218, 255),
-    "skin_sh": (244, 208, 192, 255),
-    "blush": (255, 184, 188, 255),
-    "eye_dk": (22, 92, 96, 255),
-    "eye_md": (42, 178, 166, 255),
-    "eye_hi": (146, 248, 234, 255),
-    "lash": (54, 48, 62, 255),
-    "mouth": (226, 126, 128, 255),
-    "white": (248, 252, 254, 255),
-    "white_sh": (214, 228, 238, 255),
-    "headset_w": (242, 248, 252, 255),
-    "headset_m": (96, 222, 196, 255),
-    "headset_d": (54, 128, 126, 255),
-    "gem_hi": (136, 255, 188, 255),
-    "gem_md": (36, 208, 118, 255),
-    "gem_dk": (18, 134, 72, 255),
-    "top_main": (246, 251, 254, 255),
-    "top_sh": (208, 226, 236, 255),
-    "trim": (86, 204, 194, 255),
-    "ribbon": (52, 186, 164, 255),
-    "ribbon_dk": (30, 126, 120, 255),
-    "skirt": (56, 116, 134, 255),
-    "skirt_hi": (88, 178, 184, 255),
-    "skirt_dp": (38, 82, 98, 255),
-    "sock": (248, 252, 255, 255),
-    "sock_trim": (96, 212, 198, 255),
-    "shoe": (52, 66, 86, 255),
-    "shoe_sole": (32, 42, 58, 255),
+
+def _c(hx: str, a: int = 255) -> RGBA:
+    h = hx.lstrip("#")
+    return (int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16), a)
+
+
+# ---------------- Curated Hue-Shifted Anime Palettes ----------------
+
+SKIN_WARM = {
+    "s0": _c("#FFFAF6"),  # specular peach highlight
+    "s1": _c("#FFF0E6"),  # porcelain peach base
+    "s2": _c("#F8DEC9"),  # soft warm mid-shade
+    "s3": _c("#EBC5AE"),  # hair-cast forehead / neck AO shadow
+    "blush": _c("#F5BEB8"),  # delicate peach-rose blush (subtle!)
+    "sclera_hi": _c("#FCFBFC"),
+    "sclera_lo": _c("#EAE3E6"),
 }
 
-STARRY_PALETTE = dict(MINT_PALETTE)
-STARRY_PALETTE.update({
-    "top_main": (38, 48, 96, 255),
-    "top_sh": (24, 30, 68, 255),
-    "trim": (118, 240, 220, 255),
-    "ribbon": (162, 138, 248, 255),
-    "ribbon_dk": (98, 76, 188, 255),
-    "skirt": (32, 40, 88, 255),
-    "skirt_hi": (78, 108, 194, 255),
-    "skirt_dp": (20, 24, 58, 255),
-    "sock_trim": (168, 146, 250, 255),
-    "shoe": (42, 38, 82, 255),
-    "shoe_sole": (122, 232, 218, 255),
-    "gem_hi": (255, 248, 182, 255),
-    "gem_md": (248, 212, 96, 255),
-    "gem_dk": (182, 132, 38, 255),
-})
+MINT_CFG: dict[str, Any] = {
+    "id": "mint_3d",
+    "filename": "xiaoyi_slim.png",
+    "preview": "xiaoyi_preview.png",
+    "cpm_name": "xiaoyi_mint_3d",
+    "title": "青柠学院 · Mint Sailor",
+    "subtitle": "64x64 Slim · 柔雾薄荷渐变长发 + 奶白针织水手裙",
+    "accent": (110, 198, 178),
+    "style": "mint",
+    "hair": [_c("#365C63"), _c("#53858A"), _c("#74AAA8"), _c("#9BCBC5"), _c("#C2E4DE"), _c("#E4F5F2")],
+    "hair_root": [_c("#5C878B"), _c("#84B2B0"), _c("#AAD1CB"), _c("#CBE5DF"), _c("#E2F2EE"), _c("#F5FCFA")],
+    "lash": _c("#47525E"),
+    "eye": (_c("#1F4E5A"), _c("#2F7F86"), _c("#59B5AE"), _c("#B4EFE5")),
+    "ribbon": [_c("#366668"), _c("#4D8E8A"), _c("#74B7AC")],
+    "hairclip": [_c("#3D7A6E"), _c("#72C2AD"), _c("#B8ECDC")],
+    "top": [_c("#CFD5DD"), _c("#E5E8EE"), _c("#F4F4F5"), _c("#FFFFFF")],
+    "collar": [_c("#2B384B"), _c("#3C4E66"), _c("#516885")],
+    "collar_line": _c("#DFE7EC"),
+    "skirt": [_c("#232F3F"), _c("#324258"), _c("#455A74"), _c("#59708D")],
+    "sock": [_c("#D5DCE4"), _c("#ECEFF3"), _c("#FAFCFD")],
+    "sock_stripe": _c("#76B5A8"),
+    "shoe": [_c("#402A22"), _c("#5E3F33"), _c("#7C5646")],
+    "sole": _c("#281A15"),
+    "back_hair_len": 7,
+}
+
+SAKURA_CFG: dict[str, Any] = {
+    "id": "sakura_3d",
+    "filename": "xiaoyi_sakura_slim.png",
+    "preview": "xiaoyi_sakura_preview.png",
+    "cpm_name": "xiaoyi_sakura_3d",
+    "title": "樱猫卫衣 · Sakura Hoodie",
+    "subtitle": "64x64 Slim · 奶茶粉金猫耳卫衣 + 丹宁百褶裙",
+    "accent": (232, 148, 172),
+    "style": "sakura",
+    "hair": [_c("#724253"), _c("#9C5E70"), _c("#BE7D8C"), _c("#D6A0AA"), _c("#E8C3C8"), _c("#F7E6E4")],
+    "hair_root": [_c("#8B5C60"), _c("#B07E7E"), _c("#CFA49F"), _c("#E4C4BD"), _c("#F0DDD7"), _c("#FBF2EE")],
+    "lash": _c("#5E3F4A"),
+    "eye": (_c("#5D2D46"), _c("#9A4C6B"), _c("#D68598"), _c("#FAD0C2")),
+    "ribbon": [_c("#B56278"), _c("#D9869A"), _c("#F2B6C4")],
+    "hairclip": [_c("#C67387"), _c("#E89CAF"), _c("#FBD8DF")],
+    "top": [_c("#DFB8BE"), _c("#F0D4D6"), _c("#F8E8E6"), _c("#FFF7F5")],
+    "collar": [_c("#D89AA8"), _c("#E8B4C0"), _c("#F6D4DC")],
+    "collar_line": _c("#FFFFFF"),
+    "skirt": [_c("#36455E"), _c("#4A5D7C"), _c("#63799B"), _c("#7D94B5")],
+    "sock": [_c("#D9D3D8"), _c("#EFEAEF"), _c("#FCF9FA")],
+    "sock_stripe": _c("#E5A2B2"),
+    "shoe": [_c("#4A342C"), _c("#6B4C40"), _c("#8B6759")],
+    "sole": _c("#2F201B"),
+    "back_hair_len": 6,
+}
+
+STARRY_CFG: dict[str, Any] = {
+    "id": "starry_3d",
+    "filename": "xiaoyi_starry_slim.png",
+    "preview": "xiaoyi_starry_preview.png",
+    "cpm_name": "xiaoyi_starry_3d",
+    "title": "星穹魔女 · Starry Atelier",
+    "subtitle": "64x64 Slim · 午夜蓝星辰渐变 + 鎏金披肩礼裙",
+    "accent": (122, 162, 240),
+    "style": "starry",
+    "hair": [_c("#191F3A"), _c("#28355E"), _c("#3E5285"), _c("#5C78B2"), _c("#88A9DB"), _c("#CFE0F7")],
+    "hair_root": [_c("#1E2546"), _c("#2E3B6B"), _c("#465891"), _c("#657EB8"), _c("#90ACE0"), _c("#DCE8FA")],
+    "lash": _c("#252B46"),
+    "eye": (_c("#1D235C"), _c("#3A4BA2"), _c("#6F88DC"), _c("#C8D8FF")),
+    "ribbon": [_c("#8C6932"), _c("#C49A4E"), _c("#E8CA7A")],
+    "hairclip": [_c("#A37D34"), _c("#E2BD62"), _c("#FFF2B8")],
+    "top": [_c("#D4DAE6"), _c("#EAEDF4"), _c("#F7F8FB"), _c("#FFFFFF")],
+    "collar": [_c("#1A2240"), _c("#28345C"), _c("#3B4D80")],
+    "collar_line": _c("#DFC070"),
+    "skirt": [_c("#141932"), _c("#1E274B"), _c("#2E3C6E"), _c("#445791")],
+    "sock": [_c("#181D34"), _c("#242C4A"), _c("#333E63")],
+    "sock_stripe": _c("#D4B05D"),
+    "shoe": [_c("#181C2E"), _c("#282F4B"), _c("#3B4469")],
+    "sole": _c("#0F1220"),
+    "back_hair_len": 8,
+}
 
 
-def _fill(img: Image.Image, x: int, y: int, w: int, h: int, color: tuple[int, int, int, int]) -> None:
-    d = ImageDraw.Draw(img)
-    d.rectangle([x, y, x + w - 1, y + h - 1], fill=color)
-
-
-def _px(img: Image.Image, x: int, y: int, color: tuple[int, int, int, int]) -> None:
+def _px(img: Image.Image, x: int, y: int, col: RGBA) -> None:
     if 0 <= x < img.width and 0 <= y < img.height:
-        img.putpixel((x, y), color)
+        img.putpixel((x, y), col)
 
 
-def paint_slim_skin(p: dict[str, tuple[int, int, int, int]], starry: bool = False) -> Image.Image:
-    """Paint a crisp 64x64 Minecraft Slim (Alex 3px arm) character skin."""
+def _fill(img: Image.Image, x: int, y: int, w: int, h: int, col: RGBA) -> None:
+    for yy in range(y, y + h):
+        for xx in range(x, x + w):
+            _px(img, xx, yy, col)
+
+
+def _lerp_color(c1: RGBA, c2: RGBA, t: float) -> RGBA:
+    t = max(0.0, min(1.0, t))
+    return (
+        int(round(c1[0] + (c2[0] - c1[0]) * t)),
+        int(round(c1[1] + (c2[1] - c1[1]) * t)),
+        int(round(c1[2] + (c2[2] - c1[2]) * t)),
+        255,
+    )
+
+
+def _hair_tone(cfg: dict[str, Any], u: int, v_frac: float, halo: bool = False) -> RGBA:
+    """Compute a silky hue-shifted hair pixel blending root->tips gradient with vertical strands & halo."""
+    tip = cfg["hair"]
+    root = cfg["hair_root"]
+    # Vertical strand variation so hair reads as layered silky locks, never flat paint
+    strand_bias = ((u * 7 + 3) % 5 - 2) * 0.055
+    t = max(0.0, min(1.0, v_frac + strand_bias))
+    # Map v_frac to index 0..5 (0 = deepest shadow, 5 = brightest highlight)
+    if halo:
+        return _lerp_color(root[3], tip[4], 0.45 if (u % 2 == 0) else 0.72)
+    # Slight smooth transition from crown (root) down to lower tips (tip)
+    grad = [
+        _lerp_color(root[i], tip[i], min(1.0, max(0.0, v_frac * 1.15)))
+        for i in range(6)
+    ]
+    # Vertical wave brightness: alternating soft highlight & shadow strands
+    if v_frac < 0.16:
+        idx = 4 if (u % 2 == 0) else 3
+    elif v_frac < 0.38:
+        idx = 4 if (u % 3 == 1) else 3
+    elif v_frac < 0.65:
+        idx = 3 if (u % 2 == 0) else 2
+    elif v_frac < 0.85:
+        idx = 2 if (u % 3 != 0) else 1
+    else:
+        idx = 1 if (u % 2 == 0) else 0
+    # Apply subtle strand contrast
+    if strand_bias > 0.07 and idx < 5:
+        idx += 1
+    elif strand_bias < -0.07 and idx > 0:
+        idx -= 1
+    return grad[idx]
+
+
+def paint_anime_slim_skin(cfg: dict[str, Any]) -> Image.Image:
     img = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
+    S = SKIN_WARM
+    style = cfg["style"]
+    H = cfg["hair"]
+    HR = cfg["hair_root"]
+    eye_dk, eye_md, eye_hi, eye_gl = cfg["eye"]
+    lash = cfg["lash"]
+    rib = cfg["ribbon"]
+    clip = cfg["hairclip"]
+    top = cfg["top"]
+    col = cfg["collar"]
+    sk = cfg["skirt"]
+    sock = cfg["sock"]
+    shoe = cfg["shoe"]
 
-    # ==================== HEAD BASE (8x8x8) ====================
-    # Top (8..15, 0..7)
-    _fill(img, 8, 0, 8, 8, p["hair_mid"])
-    _fill(img, 9, 1, 6, 4, p["hair_hi"])
-    _fill(img, 8, 6, 8, 2, p["hair_sh"])
-    for x in (10, 13):
-        _px(img, x, 2, p["white"])
+    # ==================== 1. HEAD BASE (8x8x8) ====================
+    # Top (8..15, 0..7): center hair parting + soft radial sheen
+    for y in range(8):
+        for x in range(8):
+            dist_part = abs(x - 3.5)
+            v = 0.08 + (y / 7.0) * 0.28 + (dist_part / 4.0) * 0.18
+            halo = (y in (2, 3) and x in (1, 2, 5, 6))
+            c = _hair_tone(cfg, x, v, halo=halo)
+            if x in (3, 4) and y in (2, 3, 4):
+                c = _lerp_color(HR[1], H[2], 0.35)  # subtle crown part depth
+            _px(img, 8 + x, y, c)
 
-    # Bottom (16..23, 0..7)
-    _fill(img, 16, 0, 8, 8, p["skin_sh"])
-    _fill(img, 17, 6, 6, 2, p["hair_dp"])
+    # Bottom (16..23, 0..7): warm neck shadow + back hair underside
+    for y in range(8):
+        for x in range(8):
+            if y >= 5:
+                _px(img, 16 + x, y, H[1] if x % 2 == 0 else H[0])
+            else:
+                _px(img, 16 + x, y, S["s2"] if y < 3 else S["s3"])
 
-    # Right side (0..7, 8..15)
-    _fill(img, 0, 8, 8, 8, p["hair_mid"])
-    _fill(img, 0, 13, 8, 3, p["hair_sh"])
-    _fill(img, 6, 12, 2, 4, p["skin"])
-    _fill(img, 1, 8, 6, 2, p["hair_hi"])
+    # Side heads (Right: 0..7,8..15; Left: 16..23,8..15)
+    for is_left, ox in ((False, 0), (True, 16)):
+        for y in range(8):
+            for x in range(8):
+                # Distance from front face edge
+                fx = (7 - x) if not is_left else x
+                # Peek of warm peach ear/jaw near front-bottom
+                if fx <= 1 and y >= 5:
+                    _px(img, ox + x, 8 + y, S["s2"] if y == 5 else S["s1"])
+                    continue
+                if fx == 0 and y == 4:
+                    _px(img, ox + x, 8 + y, S["s3"])
+                    continue
+                halo = (y == 2 and 1 <= x <= 6)
+                c = _hair_tone(cfg, x + (3 if is_left else 0), y / 7.0, halo=halo)
+                if y == 7:
+                    c = H[0] if x % 2 == 0 else H[1]
+                _px(img, ox + x, 8 + y, c)
 
-    # Left side (16..23, 8..15)
-    _fill(img, 16, 8, 8, 8, p["hair_mid"])
-    _fill(img, 16, 13, 8, 3, p["hair_sh"])
-    _fill(img, 16, 12, 2, 4, p["skin"])
-    _fill(img, 17, 8, 6, 2, p["hair_hi"])
+    # Back head (24..31, 8..15): silky curtain + graceful halo ring
+    for y in range(8):
+        for x in range(8):
+            halo = (y == 2 and 1 <= x <= 6) or (y == 3 and x in (0, 7))
+            c = _hair_tone(cfg, x, y / 7.0, halo=halo)
+            if y == 7 and x in (0, 3, 4, 7):
+                c = H[0]
+            _px(img, 24 + x, 8 + y, c)
 
-    # Back (24..31, 8..15)
-    _fill(img, 24, 8, 8, 8, p["hair_mid"])
-    _fill(img, 25, 8, 6, 2, p["hair_hi"])
-    _fill(img, 24, 13, 8, 3, p["hair_sh"])
-    for x in (25, 27, 29, 30):
-        _px(img, x, 14, p["hair_dp"])
-        _px(img, x, 15, p["hair_dp"])
+    # Front Face (8..15, 8..15) — THE MOST IMPORTANT 64 PIXELS
+    # Clean warm porcelain base with subtle cheek/forehead shading
+    for y in range(8):
+        for x in range(8):
+            if y <= 1:
+                c = S["s3"]  # hair-cast forehead shadow
+            elif y == 2:
+                c = S["s2"]
+            elif y == 7 and x in (0, 7):
+                c = S["s2"]
+            elif y == 7 and x in (3, 4):
+                c = S["s0"]  # cute lit chin center
+            else:
+                c = S["s1"]
+            _px(img, 8 + x, 8 + y, c)
 
-    # Front Face (8..15, 8..15)
-    _fill(img, 8, 8, 8, 8, p["skin"])
-    # Forehead hair & bangs
-    _fill(img, 8, 8, 8, 2, p["hair_mid"])
-    _fill(img, 9, 8, 6, 1, p["hair_hi"])
-    for bx, bh in [(8, 4), (9, 3), (10, 2), (11, 3), (12, 2), (13, 3), (14, 3), (15, 4)]:
-        for dy in range(bh):
-            _px(img, bx, 8 + dy, p["hair_sh"] if dy == bh - 1 else p["hair_mid"])
-    # Side locks
-    _px(img, 8, 12, p["hair_mid"])
-    _px(img, 8, 13, p["hair_sh"])
-    _px(img, 15, 12, p["hair_mid"])
-    _px(img, 15, 13, p["hair_sh"])
+    # Base-layer inner bangs (tapered, natural, NEVER a flat brick)
+    bang_heights = (5, 4, 3, 2, 3, 2, 4, 5)
+    for x, bh in enumerate(bang_heights):
+        for y in range(bh):
+            # Subtle hair halo row across forehead top
+            halo = (y == 1 and x in (1, 2, 5, 6))
+            c = _hair_tone(cfg, x, y / 6.0, halo=halo)
+            if y == bh - 1:
+                c = _lerp_color(c, H[1], 0.35)
+            _px(img, 8 + x, 8 + y, c)
+    # Soft side framing locks hugging cheek outer edges
+    _px(img, 8, 13, H[2]); _px(img, 8, 14, H[1]); _px(img, 8, 15, H[0])
+    _px(img, 15, 13, H[2]); _px(img, 15, 14, H[1]); _px(img, 15, 15, H[0])
 
-    # Eyes (2x2 expressive emerald-cyan anime eyes + lashes, centered nicely at y=12..13)
-    for ex in (9, 13):
-        _px(img, ex, 11, p["lash"])
-        _px(img, ex + 1, 11, p["lash"])
-        _px(img, ex, 12, p["eye_dk"])
-        _px(img, ex + 1, 12, p["eye_md"])
-        _px(img, ex, 13, p["eye_md"])
-        _px(img, ex + 1, 13, p["eye_hi"])
-    # Specular white sparkle in outer-top of each eye
-    _px(img, 9, 12, p["white"])
-    _px(img, 14, 12, p["white"])
-    # Soft blush outside eyes (row 14) and delicate smile on row 15
-    _px(img, 9, 14, p["blush"])
-    _px(img, 14, 14, p["blush"])
-    _px(img, 11, 15, p["mouth"])
-    _px(img, 12, 15, p["mouth"])
+    # Expressive NameMC Anime Eyes (2x2 sclera+iris at y=12..13, subtle curved lash at y=11)
+    # Viewer-left eye (x=9..10)
+    _px(img, 9, 11, lash)
+    _px(img, 10, 11, _lerp_color(lash, eye_dk, 0.35))
+    _px(img, 9, 12, S["sclera_hi"])
+    _px(img, 10, 12, eye_dk)
+    _px(img, 9, 13, S["sclera_lo"])
+    _px(img, 10, 13, eye_hi)
+    # Viewer-right eye (x=13..14)
+    _px(img, 13, 11, _lerp_color(lash, eye_dk, 0.35))
+    _px(img, 14, 11, lash)
+    _px(img, 13, 12, eye_dk)
+    _px(img, 14, 12, S["sclera_hi"])
+    _px(img, 13, 13, eye_hi)
+    _px(img, 14, 13, S["sclera_lo"])
+    # Subtle soft lower iris glow pixel on sclera corner for extra sparkle? Wait: keep crisp!
+    # Tiny gentle blush under outer eye corners (NO neon red, NO clown lips!)
+    _px(img, 9, 14, S["blush"])
+    _px(img, 14, 14, S["blush"])
+    # Ultra-soft warm nose/upper highlight on bridge
+    _px(img, 11, 13, S["s0"])
+    _px(img, 12, 13, S["s0"])
+    # Tiny barely-there warm tint at mouth spot (no harsh red/pink lipstick!)
+    _px(img, 11, 14, _lerp_color(S["s1"], S["blush"], 0.25))
+    _px(img, 12, 14, _lerp_color(S["s1"], S["blush"], 0.25))
+    # Subtle jaw softness on bottom edge
+    _px(img, 9, 15, S["s2"])
+    _px(img, 14, 15, S["s2"])
 
-    # ==================== HEAD OVERLAY / HAT (hair volume + headset + gem clip) ====================
-    # Top headband (40..47, 0..7)
-    _fill(img, 42, 3, 4, 2, p["headset_w"])
-    _fill(img, 40, 3, 2, 2, p["headset_m"])
-    _fill(img, 46, 3, 2, 2, p["headset_m"])
-    # Soft outer hair crown tufts
-    _fill(img, 40, 0, 8, 1, p["hair_hi"])
-    _fill(img, 40, 7, 8, 1, p["hair_sh"])
+    # ==================== 2. HEAD OVERLAY / HAT (32..63, 0..15) ====================
+    # Fluffy layered outer bangs (leaves eyes 100% open & bright!)
+    for x in (0, 1, 3, 4, 6, 7):
+        _px(img, 40 + x, 8, HR[4] if x in (1, 3, 6) else HR[3])
+    _px(img, 40, 9, HR[3]); _px(img, 41, 9, HR[2]); _px(img, 43, 9, HR[2]); _px(img, 44, 9, HR[3]); _px(img, 46, 9, HR[2]); _px(img, 47, 9, HR[3])
+    _px(img, 40, 10, H[3]); _px(img, 41, 10, H[1]); _px(img, 44, 10, H[1]); _px(img, 47, 10, H[3])
+    # Wispy side strands gently framing lower cheeks
+    _px(img, 40, 11, H[2]); _px(img, 40, 12, H[2]); _px(img, 40, 13, H[1]); _px(img, 40, 14, H[0])
+    _px(img, 47, 11, H[2]); _px(img, 47, 12, H[2]); _px(img, 47, 13, H[1]); _px(img, 47, 14, H[0])
 
-    # Front overlay bangs + emerald hairclip + mic hint (40..47, 8..15)
-    for bx in (40, 41, 43, 46, 47):
-        _px(img, bx, 8, p["hair_hi"])
-    _px(img, 40, 9, p["hair_mid"])
-    _px(img, 47, 9, p["hair_mid"])
-    _px(img, 40, 14, p["hair_sh"])
-    _px(img, 47, 14, p["hair_sh"])
-    # Emerald / star hairclip on viewer's right side of bangs (x=45..46, y=9..10)
-    _px(img, 45, 9, p["gem_hi"])
-    _px(img, 46, 9, p["gem_md"])
-    _px(img, 45, 10, p["gem_md"])
-    _px(img, 46, 10, p["gem_dk"])
-    # Subtle sleek boom mic from left earcup hugging cheek (row 13->14)
-    _px(img, 47, 13, p["headset_w"])
-    _px(img, 46, 14, p["headset_w"])
-    _px(img, 45, 14, p["headset_m"])
+    # Top overlay subtle crown volume / ahoge & style-specific accessories
+    _px(img, 42, 1, HR[4]); _px(img, 45, 1, HR[4])
+    _px(img, 40, 0, HR[3]); _px(img, 47, 0, HR[3])
+    _px(img, 40, 7, H[2]); _px(img, 47, 7, H[2])
 
-    # Right earcup overlay (32..39, 8..15)
-    _fill(img, 34, 10, 4, 4, p["headset_w"])
-    _fill(img, 35, 11, 2, 2, p["headset_m"])
-    _fill(img, 35, 8, 2, 2, p["headset_w"])
-    _px(img, 33, 15, p["hair_sh"])
-    _px(img, 38, 15, p["hair_sh"])
+    # Side overlay volume curls (right: 32..39, left: 48..55)
+    for ox, is_left in ((32, False), (48, True)):
+        _fill(img, ox + 1, 8, 6, 1, HR[4])
+        for y in range(1, 5):
+            for x in (0, 2, 5, 7):
+                if y == 1 and x in (2, 5):
+                    _px(img, ox + x, 8 + y, _lerp_color(HR[3], HR[4], 0.5))
+        # Lower fluffy hair curl framing neck
+        _px(img, ox + (6 if not is_left else 1), 13, H[2])
+        _px(img, ox + (6 if not is_left else 1), 14, H[1])
+        _px(img, ox + (5 if not is_left else 2), 14, H[2])
+        _px(img, ox + (4 if not is_left else 3), 15, H[1])
+        _px(img, ox + (6 if not is_left else 1), 15, H[0])
 
-    # Left earcup overlay (48..55, 8..15)
-    _fill(img, 50, 10, 4, 4, p["headset_w"])
-    _fill(img, 51, 11, 2, 2, p["headset_m"])
-    _fill(img, 51, 8, 2, 2, p["headset_w"])
-    _px(img, 49, 15, p["hair_sh"])
-    _px(img, 54, 15, p["hair_sh"])
+    # Back overlay hair volume (56..63, 8..15)
+    for x in range(8):
+        _px(img, 56 + x, 8, HR[3] if x % 2 == 0 else HR[4])
+    for x in (0, 2, 5, 7):
+        _px(img, 56 + x, 13, H[2])
+        _px(img, 56 + x, 14, H[1])
+    for x in (1, 3, 4, 6):
+        _px(img, 56 + x, 15, H[0])
 
-    # Back hair fluffy overlay (56..63, 8..15)
-    _fill(img, 56, 8, 8, 2, p["hair_hi"])
-    for x in (56, 58, 60, 62, 63):
-        _px(img, x, 14, p["hair_sh"])
-        _px(img, x, 15, p["hair_dp"])
+    if style == "mint":
+        # Delicate pastel mint side bow clip (tucked cleanly at upper-right temple — NOT over eyes!)
+        _px(img, 46, 8, clip[2]); _px(img, 47, 8, clip[1])
+        _px(img, 46, 9, clip[1]); _px(img, 47, 9, clip[0])
+        _px(img, 48, 8, clip[2]); _px(img, 49, 8, clip[1]); _px(img, 48, 9, clip[1])
+        # White-and-mint subtle ribbon headband accent on top
+        for x in range(2, 6):
+            _px(img, 40 + x, 3, top[3])
+        _px(img, 41, 3, clip[1]); _px(img, 46, 3, clip[1])
+    elif style == "sakura":
+        # Adorable soft cat-ear hoodie framing + delicate blush bow
+        # Ear shapes sitting cleanly on upper left/right front overlay & side top
+        _px(img, 40, 8, top[3]); _px(img, 41, 8, clip[2])
+        _px(img, 46, 8, clip[2]); _px(img, 47, 8, top[3])
+        # Side ear peeks (right side: x=33..35, left side: x=52..54)
+        _fill(img, 33, 8, 3, 1, top[3]); _px(img, 34, 8, clip[2])
+        _fill(img, 52, 8, 3, 1, top[3]); _px(img, 53, 8, clip[2])
+        # Cute hood seam ribbon across top overlay
+        for x in range(8):
+            _px(img, 40 + x, 4, top[2] if x in (0, 7) else top[3])
+        # Cozy side braids / blush pom tufts
+        _px(img, 40, 12, clip[1]); _px(img, 47, 12, clip[1])
+    else:  # starry
+        # Crisp antique-gold crescent/star hairpin on viewer-right upper hair
+        _px(img, 46, 9, clip[2]); _px(img, 45, 9, clip[1])
+        _px(img, 46, 10, clip[1]); _px(img, 47, 9, clip[0])
+        # Subtle starry ribbon band over crown
+        for x in range(8):
+            _px(img, 40 + x, 3, col[2] if x % 2 == 0 else col[1])
+        _px(img, 42, 3, clip[2]); _px(img, 45, 3, clip[1])
+        # Delicate silver hair twinkle on left lock
+        _px(img, 41, 10, clip[2])
 
-    # ==================== TORSO BASE (8x12x4) ====================
-    # Top (20..27, 16..19)
-    _fill(img, 20, 16, 8, 4, p["top_main"])
-    _fill(img, 22, 17, 4, 2, p["skin"])
+    # ==================== 3. TORSO BASE (8x12x4) ====================
+    # Top (20..27, 16..19): neck skin & shoulder knit
+    _fill(img, 20, 16, 8, 4, top[2])
+    _fill(img, 22, 17, 4, 2, S["s2"])
+    _px(img, 23, 17, S["s1"]); _px(img, 24, 17, S["s1"])
     # Bottom (28..35, 16..19)
-    _fill(img, 28, 16, 8, 4, p["skirt_dp"])
+    _fill(img, 28, 16, 8, 4, sk[0])
 
-    # Front torso (20..27, 20..31)
-    _fill(img, 20, 20, 8, 9, p["top_main"])
-    _fill(img, 20, 20, 8, 1, p["top_sh"])
-    # Sailor collar / starlight neckline
-    _fill(img, 22, 20, 4, 2, p["skin"])
-    _px(img, 23, 21, p["trim"])
-    _px(img, 24, 21, p["trim"])
-    _px(img, 21, 20, p["trim"])
-    _px(img, 26, 20, p["trim"])
-    _px(img, 21, 21, p["trim"])
-    _px(img, 26, 21, p["trim"])
-    _px(img, 22, 22, p["trim"])
-    _px(img, 25, 22, p["trim"])
-    # Chest bow + pendant gem
-    _fill(img, 22, 23, 4, 1, p["ribbon"])
-    _px(img, 23, 23, p["gem_hi"])
-    _px(img, 24, 23, p["gem_md"])
-    _px(img, 23, 24, p["ribbon_dk"])
-    _px(img, 24, 24, p["ribbon_dk"])
-    # Skirt waist & hem (20..27, 28..31)
-    _fill(img, 20, 28, 8, 4, p["skirt"])
-    _fill(img, 20, 28, 8, 1, p["trim"])
-    for x in (21, 23, 25, 27):
-        _px(img, x, 30, p["skirt_dp"])
-        _px(img, x, 31, p["skirt_hi"])
-    if starry:
-        _px(img, 22, 26, p["gem_hi"])
-        _px(img, 25, 29, p["gem_md"])
-        _px(img, 21, 30, p["gem_hi"])
-        _px(img, 26, 31, p["trim"])
+    # Front Torso (20..27, 20..31)
+    if style == "mint":
+        # Cream knit cardigan over crisp slate-navy sailor collar + soft teal ribbon
+        _fill(img, 20, 20, 8, 8, top[2])
+        # Subtle vertical knit ribbing
+        for x in (0, 2, 5, 7):
+            for y in range(2, 8):
+                _px(img, 20 + x, 20 + y, top[1])
+        # Side ambient occlusion under arms
+        for y in range(8):
+            _px(img, 20, 20 + y, top[0])
+            _px(img, 27, 20 + y, top[0])
+        # Sailor collar V-shape
+        _fill(img, 20, 20, 8, 1, col[1])
+        _px(img, 20, 21, col[0]); _px(img, 21, 21, col[1]); _px(img, 22, 21, col[2]); _px(img, 23, 21, S["s2"]); _px(img, 24, 21, S["s2"]); _px(img, 25, 21, col[2]); _px(img, 26, 21, col[1]); _px(img, 27, 21, col[0])
+        _px(img, 21, 22, col[0]); _px(img, 22, 22, col[1]); _px(img, 23, 22, top[3]); _px(img, 24, 22, top[3]); _px(img, 25, 22, col[1]); _px(img, 26, 22, col[0])
+        # Crisp white collar trim lines
+        _px(img, 21, 20, cfg["collar_line"]); _px(img, 26, 20, cfg["collar_line"])
+        _px(img, 22, 21, cfg["collar_line"]); _px(img, 25, 21, cfg["collar_line"])
+        # Cute ribbon bow
+        _px(img, 22, 23, rib[1]); _px(img, 23, 23, rib[2]); _px(img, 24, 23, rib[2]); _px(img, 25, 23, rib[1])
+        _px(img, 23, 24, rib[0]); _px(img, 24, 24, rib[0])
+        # Soft cardigan buttons & waist hem shadow
+        _px(img, 23, 26, col[1]); _px(img, 24, 26, col[2])
+        _fill(img, 20, 27, 8, 1, top[0])
+    elif style == "sakura":
+        # Cozy oversized cream-and-blush hoodie with drawstrings & kangaroo pocket
+        _fill(img, 20, 20, 8, 8, top[2])
+        # Soft shoulder/top blush yoke
+        _fill(img, 20, 20, 8, 2, col[1])
+        _fill(img, 21, 20, 6, 1, col[2])
+        _px(img, 23, 20, S["s2"]); _px(img, 24, 20, S["s2"])
+        # Cute hoodie drawstrings
+        _px(img, 22, 21, top[3]); _px(img, 22, 22, top[3]); _px(img, 22, 23, rib[1])
+        _px(img, 25, 21, top[3]); _px(img, 25, 22, top[3]); _px(img, 25, 23, rib[1])
+        # Kangaroo pocket shading
+        _fill(img, 21, 24, 6, 3, col[0])
+        _fill(img, 22, 24, 4, 2, col[1])
+        _px(img, 22, 24, col[2]); _px(img, 25, 24, col[2])
+        # Ribbed bottom hoodie hem
+        for x in range(8):
+            _px(img, 20 + x, 27, top[0] if x % 2 == 0 else col[0])
+        # Tiny heart/sakura emblem on chest
+        _px(img, 23, 22, rib[2]); _px(img, 24, 22, rib[1])
+    else:  # starry
+        # Tailored midnight navy capelet jacket over ivory blouse with gold buttons
+        _fill(img, 20, 20, 8, 8, col[1])
+        # Crisp white blouse V-front
+        _fill(img, 23, 20, 2, 5, top[3])
+        _px(img, 23, 20, S["s2"]); _px(img, 24, 20, S["s2"])
+        _px(img, 22, 21, top[2]); _px(img, 25, 21, top[2])
+        # Antique-gold collar & capelet trim
+        _px(img, 22, 20, cfg["collar_line"]); _px(img, 25, 20, cfg["collar_line"])
+        _px(img, 23, 22, rib[2]); _px(img, 24, 22, rib[1])
+        # Gold buttons & corset waist lacing
+        _px(img, 23, 24, clip[2]); _px(img, 24, 25, clip[1])
+        _fill(img, 20, 27, 8, 1, rib[0])
+        _px(img, 23, 27, clip[2]); _px(img, 24, 27, clip[2])
+        # Subtle side shading
+        for y in range(8):
+            _px(img, 20, 20 + y, col[0]); _px(img, 27, 20 + y, col[0])
+        _px(img, 21, 25, col[2]); _px(img, 26, 25, col[2])
 
-    # Back torso (32..39, 20..31)
-    _fill(img, 32, 20, 8, 9, p["top_main"])
-    # Sailor collar flap on back
-    _fill(img, 33, 20, 6, 4, p["top_sh"] if not starry else p["skirt_hi"])
-    _fill(img, 33, 23, 6, 1, p["trim"])
-    _fill(img, 32, 28, 8, 4, p["skirt"])
-    _fill(img, 32, 28, 8, 1, p["trim"])
-    for x in (33, 35, 37, 39):
-        _px(img, x, 30, p["skirt_dp"])
-    if starry:
-        _px(img, 35, 26, p["gem_hi"])
-        _px(img, 37, 29, p["gem_md"])
+    # Pleated Skirt (Front 20..27, 28..31) — rich vertical fold shading!
+    for y in range(4):
+        for x in range(8):
+            # Alternating vertical pleats with lighter crest & deeper valley
+            pleat = x % 2
+            if y == 0:
+                c = sk[0]  # tucked waist shadow
+            elif y == 1:
+                c = sk[2] if pleat == 0 else sk[1]
+            elif y == 2:
+                c = sk[3] if pleat == 0 else sk[1]
+            else:
+                c = sk[2] if pleat == 0 else sk[0]
+            if style == "starry" and ((x == 1 and y == 2) or (x == 6 and y == 3)):
+                c = clip[2]  # tiny starry shimmer dot
+            elif style == "mint" and y == 3:
+                c = cfg["collar_line"] if x % 2 == 0 else sk[1]
+            _px(img, 20 + x, 28 + y, c)
 
-    # Sides (16..19 and 28..31, 20..31)
+    # Back Torso (32..39, 20..31) — outfit back + LONG CASCADING HAIR!
+    if style == "mint":
+        _fill(img, 32, 20, 8, 8, top[2])
+        _fill(img, 33, 20, 6, 3, col[1])
+        _fill(img, 33, 23, 6, 1, cfg["collar_line"])
+        _fill(img, 32, 27, 8, 1, top[0])
+    # 3. Also polish back hair overlay on sakura_3d so hood looks cozy & seamless
+    elif style == "sakura":
+        _fill(img, 32, 20, 8, 8, top[2])
+        _fill(img, 32, 20, 8, 3, col[1])
+        _fill(img, 32, 27, 8, 1, col[0])
+    else:
+        _fill(img, 32, 20, 8, 8, col[1])
+        _fill(img, 32, 26, 8, 1, col[2])
+        _fill(img, 32, 27, 8, 1, rib[0])
+        _px(img, 35, 25, clip[2]); _px(img, 36, 25, clip[1])
+
+    # Paint cascading silky back hair over upper back torso!
+    bh_len = int(cfg.get("back_hair_len", 7))
+    for x in range(8):
+        # Soft tapered W-shape hemline for long anime hair
+        col_len = bh_len - (1 if x in (0, 7) else 0) - (1 if x == 3 else 0)
+        for y in range(col_len):
+            v = 0.52 + (y / max(1, bh_len)) * 0.45
+            _px(img, 32 + x, 20 + y, _hair_tone(cfg, x + 2, v))
+
+    # Pleated Skirt Back (32..39, 28..31)
+    for y in range(4):
+        for x in range(8):
+            pleat = x % 2
+            c = sk[0] if y == 0 else (sk[3] if (y == 2 and pleat == 0) else (sk[2] if pleat == 0 else sk[1]))
+            if style == "mint" and y == 3 and x % 2 == 0:
+                c = cfg["collar_line"]
+            elif style == "starry" and ((x == 2 and y == 2) or (x == 5 and y == 3)):
+                c = clip[2]
+            _px(img, 32 + x, 28 + y, c)
+
+    # Torso sides (16..19 and 28..31, 20..31)
     for sx in (16, 28):
-        _fill(img, sx, 20, 4, 9, p["top_sh"])
-        _fill(img, sx, 28, 4, 4, p["skirt"])
-        _fill(img, sx, 28, 4, 1, p["trim"])
+        base_top = col[1] if style == "starry" else top[1]
+        shade_top = col[0] if style == "starry" else top[0]
+        for y in range(8):
+            for x in range(4):
+                _px(img, sx + x, 20 + y, shade_top if (x in (0, 3) or y == 7) else base_top)
+        for y in range(4):
+            for x in range(4):
+                _px(img, sx + x, 28 + y, sk[0] if (y == 0 or x % 2 == 1) else sk[2])
 
-    # Torso Jacket Overlay (frill / ribbon / gem pendant)
-    # Front jacket (20..27, 36..47) — subtle gem accent without overwriting sailor collar
-    _fill(img, 20, 44, 8, 2, p["skirt_hi"] if starry else p["white"])
-    _fill(img, 20, 45, 8, 1, p["trim"])
-    # Back bow overlay (32..39, 36..47)
-    _fill(img, 34, 43, 4, 2, p["ribbon"])
-    _px(img, 35, 45, p["ribbon_dk"])
-    _px(img, 36, 45, p["ribbon_dk"])
+    # Torso 2nd-layer Jacket Overlay (dimensional collar ribbon / cardigan hem / back bow)
+    # Front waist trim & bow depth
+    if style == "mint":
+        _px(img, 22, 39, rib[2]); _px(img, 25, 39, rib[2])
+        _px(img, 23, 39, clip[2]); _px(img, 24, 39, rib[1])
+        # Skirt 3D hem flare
+        for x in range(8):
+            _px(img, 20 + x, 46, sk[2] if x % 2 == 0 else sk[1])
+            _px(img, 20 + x, 47, cfg["collar_line"] if x % 2 == 0 else sk[0])
+    elif style == "sakura":
+        # Subtle hoodie hood fold on back + front drawstring tips
+        _px(img, 22, 39, top[3]); _px(img, 25, 39, top[3])
+        _fill(img, 33, 36, 6, 2, col[1])
+        _fill(img, 34, 38, 4, 1, col[0])
+    else:
+        # Dimensional capelet shoulder edge + tiny gold waist star
+        for x in range(8):
+            _px(img, 20 + x, 40, col[2] if x % 2 == 0 else col[1])
+            _px(img, 20 + x, 41, cfg["collar_line"] if x in (1, 3, 4, 6) else col[0])
+        _px(img, 23, 43, clip[2]); _px(img, 24, 43, clip[1])
 
-    # ==================== ARMS (SLIM 3x12x4) ====================
-    def paint_arm(bx: int, by: int) -> None:
-        # Top (bx+4..bx+6, by..by+3)
-        _fill(img, bx + 4, by, 3, 4, p["top_main"])
-        # Bottom (bx+7..bx+9, by..by+3)
-        _fill(img, bx + 7, by, 3, 4, p["skin_sh"])
-        # Outer, front, inner, back (14px wide for slim arms)
-        _fill(img, bx, by + 4, 14, 7, p["top_main"])
-        _fill(img, bx, by + 10, 14, 1, p["trim"])
-        _fill(img, bx, by + 11, 14, 5, p["skin"])
-        _fill(img, bx, by + 15, 14, 1, p["skin_sh"])
-        if starry:
-            _fill(img, bx, by + 7, 14, 1, p["ribbon"])
+    # Cute Back Bow on Jacket Overlay
+    _px(img, 34, 44, rib[1]); _px(img, 35, 44, rib[2]); _px(img, 36, 44, rib[2]); _px(img, 37, 44, rib[1])
+    _px(img, 35, 45, rib[0]); _px(img, 36, 45, rib[0])
 
-    # Right arm (40, 16) + sleeve overlay (40, 32)
-    paint_arm(40, 16)
-    _fill(img, 40, 41, 14, 2, p["trim"])
-    # Left arm (32, 48) + sleeve overlay (48, 48)
-    paint_arm(32, 48)
-    _fill(img, 48, 57, 14, 2, p["trim"])
+    # ==================== 4. ARMS (SLIM 3x12x4) ====================
+    def paint_slim_arm(bx: int, by: int, ov_x: int, ov_y: int) -> None:
+        sleeve_hi = col[2] if style == "starry" else top[3]
+        sleeve_md = col[1] if style == "starry" else top[2]
+        sleeve_sh = col[0] if style == "starry" else top[0]
+        # Top cap (3x4)
+        _fill(img, bx + 4, by, 3, 4, sleeve_hi)
+        # Bottom cap (hand palm)
+        _fill(img, bx + 7, by, 3, 4, S["s2"])
+        # Wrap strip: 14px wide (4+3+4+3)
+        for y in range(12):
+            for x in range(14):
+                if y <= 6:
+                    # Cozy long/3-quarter shaded sleeve
+                    if y == 0:
+                        c = sleeve_hi
+                    elif y == 6:
+                        c = rib[1] if style == "mint" else (cfg["collar_line"] if style == "starry" else col[1])
+                    elif y == 5:
+                        c = sleeve_sh
+                    else:
+                        edge = x in (0, 3, 4, 6, 7, 10, 11, 13)
+                        c = sleeve_sh if (edge and y in (3, 4)) else (sleeve_hi if (y == 1 and not edge) else sleeve_md)
+                elif y == 7:
+                    c = top[3] if style != "starry" else col[2]  # soft cuff edge
+                elif y == 8:
+                    c = S["s3"]  # wrist shadow under cuff
+                elif y == 11:
+                    c = S["s2"]  # fingers tip shade
+                else:
+                    c = S["s1"]
+                _px(img, bx + x, by + 4 + y, c)
+        # Puff cuff overlay on 2nd layer!
+        for x in range(14):
+            _px(img, ov_x + x, ov_y + 9, sleeve_md)
+            _px(img, ov_x + x, ov_y + 10, rib[1] if style != "starry" else cfg["collar_line"])
 
-    # ==================== LEGS (4x12x4) ====================
-    def paint_leg(bx: int, by: int) -> None:
-        # Top
-        _fill(img, bx + 4, by, 4, 4, p["skirt_dp"])
-        # Bottom
-        _fill(img, bx + 8, by, 4, 4, p["shoe_sole"])
-        # Thigh / skirt edge (0..4)
-        _fill(img, bx, by + 4, 16, 2, p["skirt"])
-        _fill(img, bx, by + 6, 16, 4, p["skin"])
-        # White knee socks (10..13)
-        _fill(img, bx, by + 10, 16, 1, p["sock_trim"])
-        _fill(img, bx, by + 11, 16, 3, p["sock"])
-        # Shoes (14..15)
-        _fill(img, bx, by + 14, 16, 1, p["shoe"])
-        _fill(img, bx, by + 15, 16, 1, p["shoe_sole"])
+    paint_slim_arm(40, 16, 40, 32)  # Right arm
+    paint_slim_arm(32, 48, 48, 48)  # Left arm
 
-    # Right leg (0, 16) & Left leg (16, 48)
-    paint_leg(0, 16)
-    paint_leg(16, 48)
-    # Sock band overlay
-    _fill(img, 0, 42, 16, 1, p["sock_trim"])
-    _fill(img, 0, 58, 16, 1, p["sock_trim"])
+    # ==================== 5. LEGS (4x12x4) ====================
+    def paint_leg(bx: int, by: int, ov_x: int, ov_y: int) -> None:
+        # Top cap (skirt underside)
+        _fill(img, bx + 4, by, 4, 4, sk[0])
+        # Bottom cap (shoe sole)
+        _fill(img, bx + 8, by, 4, 4, cfg["sole"])
+        for y in range(12):
+            for x in range(16):
+                face_x = x % 4
+                is_front = (4 <= x < 8)
+                is_back = (12 <= x < 16)
+                if y == 0:
+                    c = sk[1] if face_x % 2 == 0 else sk[0]
+                elif y == 1:
+                    c = S["s3"]  # soft skirt shadow on thigh
+                elif y <= 4:
+                    # Warm porcelain thigh with subtle sculpted knee shading (no pink bandage look!)
+                    if is_front and y == 3 and face_x in (1, 2):
+                        c = _lerp_color(S["s1"], S["s2"], 0.6)
+                    elif is_front and y == 2 and face_x in (1, 2):
+                        c = S["s0"]
+                    else:
+                        c = S["s1"] if face_x in (1, 2) else S["s2"]
+                elif y == 5:
+                    # Thigh-high sock stripe / ribbon cuff!
+                    c = cfg["sock_stripe"] if (face_x in (0, 1, 2, 3)) else sock[1]
+                elif y <= 9:
+                    # Soft shaded thigh-high socks
+                    if y == 6 and style == "starry":
+                        c = sock[2] if face_x % 2 == 0 else sock[0]  # subtle lace pattern
+                    else:
+                        c = sock[2] if (is_front and face_x in (1, 2)) else (sock[1] if not is_back else sock[0])
+                elif y == 10:
+                    # Shoe upper with highlight toe pixel
+                    c = shoe[2] if (is_front and face_x in (1, 2)) else shoe[1]
+                else:
+                    # Crisp darker shoe sole
+                    c = shoe[0] if is_front and face_x in (1, 2) else cfg["sole"]
+                _px(img, bx + x, by + 4 + y, c)
+        # 2nd-layer subtle sock fold band + tiny loafer strap
+        for x in range(16):
+            _px(img, ov_x + x, ov_y + 9, cfg["sock_stripe"])
+            _px(img, ov_x + x, ov_y + 14, shoe[2] if (4 <= x < 8 and x % 2 == 0) else shoe[0])
+
+    paint_leg(0, 16, 0, 32)   # Right leg
+    paint_leg(16, 48, 0, 48)  # Left leg
 
     return img
 
 
-# ---------------- 4-Angle Studio Preview Renderer (Nearest-Neighbor Crisp) ----------------
-
-def _crop_part(skin: Image.Image, box: tuple[int, int, int, int]) -> Image.Image:
-    return skin.crop(box)
-
+# ---------------- Crisp 4-Angle Studio Preview Sheet ----------------
 
 def render_character_view(skin: Image.Image, angle: str = "front", scale: int = 8) -> Image.Image:
-    """Render clean orthographic / 3/4 view of a 64x64 Slim skin with base + overlay layers."""
     cw, ch = 18 * scale, 36 * scale
     canvas = Image.new("RGBA", (cw, ch), (0, 0, 0, 0))
 
-    def paste_layered(base_box, ov_box, dx, dy, flip_x: bool = False):
-        b = _crop_part(skin, base_box)
-        if flip_x:
-            b = b.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+    def paste_layered(base_box, ov_box, dx, dy):
+        b = skin.crop(base_box)
         b_big = b.resize((b.width * scale, b.height * scale), Image.Resampling.NEAREST)
         canvas.alpha_composite(b_big, (int(dx * scale), int(dy * scale)))
         if ov_box is not None:
-            o = _crop_part(skin, ov_box)
-            if flip_x:
-                o = o.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
-            o_big = o.resize((int(o.width * scale * 1.06), int(o.height * scale * 1.06)), Image.Resampling.NEAREST)
+            o = skin.crop(ov_box)
+            o_big = o.resize((int(o.width * scale * 1.07), int(o.height * scale * 1.07)), Image.Resampling.NEAREST)
             ox = int(dx * scale - (o_big.width - b_big.width) / 2)
             oy = int(dy * scale - (o_big.height - b_big.height) / 2)
             canvas.alpha_composite(o_big, (ox, oy))
@@ -361,7 +661,7 @@ def render_character_view(skin: Image.Image, angle: str = "front", scale: int = 
         paste_layered((28, 20, 32, 32), (28, 36, 32, 48), cx - 2, 10)
         paste_layered((24, 52, 28, 64), (8, 52, 12, 64), cx - 2, 22)
         paste_layered((39, 52, 43, 64), (55, 52, 59, 64), cx - 2, 10)
-    else:  # right
+    else:
         paste_layered((0, 8, 8, 16), (32, 8, 40, 16), cx - 4, 2)
         paste_layered((16, 20, 20, 32), (16, 36, 20, 48), cx - 2, 10)
         paste_layered((0, 20, 4, 32), (0, 36, 4, 48), cx - 2, 22)
@@ -371,7 +671,6 @@ def render_character_view(skin: Image.Image, angle: str = "front", scale: int = 
 
 
 def _load_ui_font(size: int = 16):
-    from PIL import ImageFont
     for cand in (
         r"C:\Windows\Fonts\msyhbd.ttc",
         r"C:\Windows\Fonts\msyh.ttc",
@@ -386,47 +685,45 @@ def _load_ui_font(size: int = 16):
     return ImageFont.load_default()
 
 
-def render_studio_sheet(skin: Image.Image, title: str, subtitle: str, accent: tuple[int, int, int], starry: bool = False) -> Image.Image:
+def render_studio_sheet(skin: Image.Image, cfg: dict[str, Any]) -> Image.Image:
     W, H = 960, 470
-    bg = Image.new("RGBA", (W, H), (11, 16, 32, 255))
+    accent = cfg["accent"]
+    bg = Image.new("RGBA", (W, H), (16, 19, 27, 255))
     glow = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     gd = ImageDraw.Draw(glow)
-    gd.ellipse([-80, -90, 500, 400], fill=(*accent, 68))
-    gd.ellipse([540, 80, 1080, 520], fill=(167, 139, 250, 58) if starry else (56, 189, 248, 58))
-    glow = glow.filter(ImageFilter.GaussianBlur(65))
+    gd.ellipse([-60, -80, 520, 380], fill=(*accent, 52))
+    gd.ellipse([540, 90, 1080, 520], fill=(*accent, 34))
+    glow = glow.filter(ImageFilter.GaussianBlur(70))
     bg.alpha_composite(glow)
 
-    panel_layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-    pd = ImageDraw.Draw(panel_layer)
-    pd.rounded_rectangle([14, 14, W - 14, H - 14], radius=24, fill=(17, 24, 46, 110), outline=(255, 255, 255, 36), width=2)
+    panel = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    pd = ImageDraw.Draw(panel)
+    pd.rounded_rectangle([14, 14, W - 14, H - 14], radius=22, fill=(24, 28, 38, 128), outline=(255, 255, 255, 28), width=1)
 
     views = [("front", "正面 · Front"), ("right", "右侧 · Right"), ("back", "背面 · Back"), ("left", "左侧 · Left")]
     slot_w = (W - 64) // 4
+    for i in range(4):
+        x0 = 32 + i * slot_w
+        cx = x0 + slot_w // 2
+        pd.rounded_rectangle([x0 + 8, 86, x0 + slot_w - 8, H - 28], radius=16, fill=(255, 255, 255, 14), outline=(255, 255, 255, 22), width=1)
+        pd.ellipse([cx - 48, H - 82, cx + 48, H - 64], fill=(0, 0, 0, 88))
+    bg.alpha_composite(panel)
+
+    d = ImageDraw.Draw(bg)
     label_font = _load_ui_font(14)
     title_font = _load_ui_font(19)
     sub_font = _load_ui_font(13)
-
-    for i, (ang, label) in enumerate(views):
-        x0 = 32 + i * slot_w
-        cx = x0 + slot_w // 2
-        pd.rounded_rectangle([x0 + 8, 86, x0 + slot_w - 8, H - 28], radius=18, fill=(255, 255, 255, 16), outline=(255, 255, 255, 30), width=1)
-        pd.ellipse([cx - 54, H - 84, cx + 54, H - 62], fill=(0, 0, 0, 95))
-
-    bg.alpha_composite(panel_layer)
-
-    d = ImageDraw.Draw(bg)
     for i, (ang, label) in enumerate(views):
         x0 = 32 + i * slot_w
         cx = x0 + slot_w // 2
         char_img = render_character_view(skin, angle=ang, scale=8)
         bg.alpha_composite(char_img, (cx - char_img.width // 2, 102))
         bbox = d.textbbox((0, 0), label, font=label_font)
-        tw = bbox[2] - bbox[0]
-        d.text((cx - tw // 2, H - 52), label, font=label_font, fill=(226, 232, 240, 235))
+        d.text((cx - (bbox[2] - bbox[0]) // 2, H - 52), label, font=label_font, fill=(226, 232, 240, 230))
 
     d.ellipse([36, 36, 50, 50], fill=(*accent, 255))
-    d.text((60, 28), title, font=title_font, fill=(248, 250, 252, 255))
-    d.text((60, 53), subtitle, font=sub_font, fill=(148, 163, 184, 240))
+    d.text((60, 28), cfg["title"], font=title_font, fill=(248, 250, 252, 255))
+    d.text((60, 53), cfg["subtitle"], font=sub_font, fill=(168, 178, 196, 240))
     return bg
 
 
@@ -434,8 +731,8 @@ def render_studio_sheet(skin: Image.Image, title: str, subtitle: str, accent: tu
 
 def _cube(name: str, pos: list[float], size: list[float], offset: list[float], u: int, v: int,
           color: int = 0xFFFFFF, rot: list[float] | None = None, glow: bool = False,
-          mirror: bool = False, mc_scale: float = 0.0, children: list[dict[str, Any]] | None = None) -> dict[str, Any]:
-    node: dict[str, Any] = {
+          children: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    return {
         "name": name,
         "show": True,
         "texture": True,
@@ -449,13 +746,12 @@ def _cube(name: str, pos: list[float], size: list[float], offset: list[float], u
         "v": v,
         "color": color,
         "glow": glow,
-        "mirror": mirror,
-        "mcScale": mc_scale,
+        "mirror": False,
+        "mcScale": 0.0,
         "recolor": False,
         "hidden": False,
         "children": children or [],
     }
-    return node
 
 
 def _anim_json(name: str, frames: list[dict[str, Any]], duration_ms: int = 1200, loop: bool = False) -> dict[str, Any]:
@@ -488,45 +784,33 @@ def _gesture_frame(part_transforms: list[tuple[str, list[float], list[float]]]) 
     }
 
 
-def build_cpm_project(skin: Image.Image, out_path: Path, model_id: str, starry: bool = False) -> dict[str, Any]:
-    """Build a valid CPM v1 .cpmproject ZIP archive with 3D hair/headset/ribbons/skirt + 10 gesture animations."""
+def build_cpm_project(skin: Image.Image, out_path: Path, model_id: str, style: str = "mint") -> dict[str, Any]:
     head_children = [
-        # 3D side hair tufts
-        _cube("HairLock_L", [-4.6, -5.2, -3.5], [1.4, 7.2, 2.2], [0, 0, 0], 16, 8, rot=[0, 0, 6]),
-        _cube("HairLock_R", [3.2, -5.2, -3.5], [1.4, 7.2, 2.2], [0, 0, 0], 0, 8, rot=[0, 0, -6]),
-        # 3D back bob volume
-        _cube("HairBack_Volume", [-4.5, -7.8, 3.3], [9.0, 8.6, 1.8], [0, 0, 0], 24, 8),
-        # 3D white & mint gaming headset band + glowing earcups
-        _cube("Headset_Band", [-4.9, -8.9, -0.8], [9.8, 1.0, 1.6], [0, 0, 0], 42, 3),
-        _cube("Headset_Cup_L", [-5.4, -5.6, -1.6], [1.2, 3.4, 3.2], [0, 0, 0], 48, 10, glow=True),
-        _cube("Headset_Cup_R", [4.2, -5.6, -1.6], [1.2, 3.4, 3.2], [0, 0, 0], 34, 10, glow=True),
-        _cube("Headset_Mic", [-4.6, -2.1, -4.6], [0.5, 0.5, 3.4], [0, 0, 0], 45, 14, rot=[-12, -18, 0]),
-        # Glowing emerald / star hairclip
-        _cube("HairClip_Gem", [-3.8, -6.9, -4.7], [1.6, 1.6, 0.7], [0, 0, 0], 45, 9, rot=[0, 0, 18], glow=True),
+        _cube("HairLock_L", [-4.4, -5.0, -3.5], [1.2, 6.8, 1.8], [0, 0, 0], 16, 8, rot=[0, 0, 5]),
+        _cube("HairLock_R", [3.2, -5.0, -3.5], [1.2, 6.8, 1.8], [0, 0, 0], 0, 8, rot=[0, 0, -5]),
+        _cube("HairBack_Volume", [-4.3, -7.8, 3.2], [8.6, 8.8, 1.6], [0, 0, 0], 24, 8),
     ]
-    if starry:
+    if style == "mint":
+        head_children.append(_cube("Bow_Clip", [-4.2, -7.4, -4.4], [2.0, 1.2, 0.7], [0, 0, 0], 46, 8, rot=[0, 0, 12]))
+    elif style == "sakura":
         head_children.extend([
-            _cube("Star_Hairpin_A", [2.6, -7.2, -4.6], [1.4, 1.4, 0.6], [0, 0, 0], 45, 9, rot=[0, 0, 45], glow=True),
-            _cube("TwinRibbon_L", [-5.2, -4.2, 2.2], [1.2, 8.2, 1.2], [0, 0, 0], 34, 43, rot=[12, 0, 14]),
-            _cube("TwinRibbon_R", [4.0, -4.2, 2.2], [1.2, 8.2, 1.2], [0, 0, 0], 34, 43, rot=[12, 0, -14]),
+            _cube("CatEar_L", [-3.8, -10.2, -0.6], [2.0, 2.2, 1.2], [0, 0, 0], 40, 8, rot=[0, 0, -10]),
+            _cube("CatEar_R", [1.8, -10.2, -0.6], [2.0, 2.2, 1.2], [0, 0, 0], 46, 8, rot=[0, 0, 10]),
+        ])
+    else:
+        head_children.extend([
+            _cube("Star_Pin", [-4.0, -7.0, -4.4], [1.4, 1.4, 0.6], [0, 0, 0], 46, 9, rot=[0, 0, 45], glow=True),
+            _cube("Ribbon_L", [-4.9, -4.0, 2.2], [1.0, 7.6, 1.0], [0, 0, 0], 34, 44, rot=[10, 0, 12]),
+            _cube("Ribbon_R", [3.9, -4.0, 2.2], [1.0, 7.6, 1.0], [0, 0, 0], 34, 44, rot=[10, 0, -12]),
         ])
 
     body_children = [
-        # 3D pleated skirt flare
-        _cube("Skirt_Front", [-4.4, 8.6, -2.6], [8.8, 3.8, 1.2], [0, 0, 0], 20, 28, rot=[-14, 0, 0]),
-        _cube("Skirt_Back", [-4.4, 8.6, 1.4], [8.8, 3.8, 1.2], [0, 0, 0], 32, 28, rot=[14, 0, 0]),
-        _cube("Skirt_Side_L", [-4.8, 8.6, -2.2], [1.2, 3.8, 4.4], [0, 0, 0], 16, 28, rot=[0, 0, 14]),
-        _cube("Skirt_Side_R", [3.6, 8.6, -2.2], [1.2, 3.8, 4.4], [0, 0, 0], 28, 28, rot=[0, 0, -14]),
-        # Chest emerald pendant / ribbon bow
-        _cube("Bow_Center", [-1.6, 2.8, -2.5], [3.2, 1.5, 0.7], [0, 0, 0], 22, 23, glow=True),
-        _cube("Back_Bow", [-2.4, 7.6, 2.2], [4.8, 2.0, 0.8], [0, 0, 0], 34, 43),
+        _cube("Skirt_Front", [-4.3, 8.6, -2.5], [8.6, 3.8, 1.0], [0, 0, 0], 20, 28, rot=[-12, 0, 0]),
+        _cube("Skirt_Back", [-4.3, 8.6, 1.5], [8.6, 3.8, 1.0], [0, 0, 0], 32, 28, rot=[12, 0, 0]),
+        _cube("Skirt_Side_L", [-4.6, 8.6, -2.0], [1.0, 3.8, 4.0], [0, 0, 0], 16, 28, rot=[0, 0, 12]),
+        _cube("Skirt_Side_R", [3.6, 8.6, -2.0], [1.0, 3.8, 4.0], [0, 0, 0], 28, 28, rot=[0, 0, -12]),
+        _cube("Back_Bow", [-2.2, 7.6, 2.2], [4.4, 1.8, 0.7], [0, 0, 0], 34, 44),
     ]
-    if starry:
-        body_children.extend([
-            _cube("Star_Tail_L", [-2.8, 9.6, 2.8], [1.8, 6.8, 0.6], [0, 0, 0], 32, 43, rot=[22, 0, 10]),
-            _cube("Star_Tail_R", [1.0, 9.6, 2.8], [1.8, 6.8, 0.6], [0, 0, 0], 32, 43, rot=[22, 0, -10]),
-            _cube("Star_Pendant", [-0.8, 11.4, 3.6], [1.6, 1.6, 0.6], [0, 0, 0], 45, 9, rot=[0, 0, 45], glow=True),
-        ])
 
     elements = [
         {"id": "head", "show": True, "showInEditor": True, "locked": False, "pos": {"x": 0.0, "y": 0.0, "z": 0.0}, "rotation": {"x": 0.0, "y": 0.0, "z": 0.0}, "dup": False, "disableVanillaAnim": False, "name": "", "nameColor": 0, "children": head_children},
@@ -549,11 +833,10 @@ def build_cpm_project(skin: Image.Image, out_path: Path, model_id: str, starry: 
         "elements": elements,
     }
 
-    # 10 gesture animations matching `bot/src/body.js` & `AGENTS.md` emote names
     gestures = {
         "happy": _anim_json("happy", [
-            _gesture_frame([("head", [0, -0.6, 0], [-10, 0, -8]), ("left_arm", [0, 0, 0], [-45, 0, -25]), ("right_arm", [0, 0, 0], [-45, 0, 25])]),
-            _gesture_frame([("head", [0, 0.3, 0], [8, 0, 8]), ("left_arm", [0, 0, 0], [-65, 0, -35]), ("right_arm", [0, 0, 0], [-65, 0, 35])]),
+            _gesture_frame([("head", [0, -0.5, 0], [-8, 0, -6]), ("left_arm", [0, 0, 0], [-45, 0, -25]), ("right_arm", [0, 0, 0], [-45, 0, 25])]),
+            _gesture_frame([("head", [0, 0.2, 0], [6, 0, 6]), ("left_arm", [0, 0, 0], [-65, 0, -35]), ("right_arm", [0, 0, 0], [-65, 0, 35])]),
         ], 900, loop=True),
         "wave": _anim_json("wave", [
             _gesture_frame([("right_arm", [0, 0, 0], [-135, 0, 25]), ("head", [0, 0, 0], [0, -6, 8])]),
@@ -599,32 +882,23 @@ def build_cpm_project(skin: Image.Image, out_path: Path, model_id: str, starry: 
         for gname, gobj in gestures.items():
             zf.writestr(f"animations/g_{gname}.json", json.dumps(gobj, ensure_ascii=False, indent=2))
 
-    # Also write compact base64 bundle pointer for panel export/info
     b64_path = out_path.with_suffix(".b64")
     b64_path.write_text(base64.b64encode(out_path.read_bytes()).decode("ascii"), encoding="ascii")
-
     return {"project": str(out_path), "size": out_path.stat().st_size, "gestures": list(gestures.keys())}
 
 
 def main() -> int:
     SKINS_DIR.mkdir(parents=True, exist_ok=True)
     CPM_DIR.mkdir(parents=True, exist_ok=True)
-
-    mint_skin = paint_slim_skin(MINT_PALETTE, starry=False)
-    mint_skin.save(SKINS_DIR / "xiaoyi_slim.png")
-    mint_sheet = render_studio_sheet(mint_skin, "Xiaoyi Mint 3D", "64x64 Slim + CPM 3D Headset & Skirt", (52, 211, 153), starry=False)
-    mint_sheet.save(SKINS_DIR / "xiaoyi_preview.png")
-    mint_sheet.save(CPM_DIR / "xiaoyi_mint_3d_preview.png")
-    m_info = build_cpm_project(mint_skin, CPM_DIR / "xiaoyi_mint_3d.cpmproject", "xiaoyi_mint_3d", starry=False)
-
-    starry_skin = paint_slim_skin(STARRY_PALETTE, starry=True)
-    starry_skin.save(SKINS_DIR / "xiaoyi_starry_slim.png")
-    starry_sheet = render_studio_sheet(starry_skin, "Xiaoyi Starry 3D", "64x64 Slim + CPM 3D Starlight Dress", (167, 139, 250), starry=True)
-    starry_sheet.save(SKINS_DIR / "xiaoyi_starry_preview.png")
-    starry_sheet.save(CPM_DIR / "xiaoyi_starry_3d_preview.png")
-    s_info = build_cpm_project(starry_skin, CPM_DIR / "xiaoyi_starry_3d.cpmproject", "xiaoyi_starry_3d", starry=True)
-
-    print(json.dumps({"ok": True, "mint_3d": m_info, "starry_3d": s_info}, ensure_ascii=False, indent=2))
+    summary: dict[str, Any] = {"ok": True}
+    for cfg in (MINT_CFG, SAKURA_CFG, STARRY_CFG):
+        skin = paint_anime_slim_skin(cfg)
+        skin.save(SKINS_DIR / cfg["filename"])
+        sheet = render_studio_sheet(skin, cfg)
+        sheet.save(SKINS_DIR / cfg["preview"])
+        sheet.save(CPM_DIR / f"{cfg['cpm_name']}_preview.png")
+        summary[cfg["id"]] = build_cpm_project(skin, CPM_DIR / f"{cfg['cpm_name']}.cpmproject", cfg["cpm_name"], style=cfg["style"])
+    print(json.dumps(summary, ensure_ascii=False, indent=2))
     return 0
 
 

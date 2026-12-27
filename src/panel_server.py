@@ -5,8 +5,10 @@ from __future__ import annotations
 import json
 import mimetypes
 import os
+import queue
 import subprocess
 import threading
+import time
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -113,15 +115,57 @@ def launch_panel_window(port: int, logger: Callable[[str], None] | None = None) 
         return False
 
 
+class EventBus:
+    """Thread-safe zero-dependency SSE broadcast hub with bounded per-client queues."""
+
+    def __init__(self, max_queue: int = 64) -> None:
+        self._lock = threading.Lock()
+        self._subs: list[queue.Queue[tuple[str, dict[str, Any]]]] = []
+        self._max_queue = max_queue
+
+    def subscribe(self) -> queue.Queue[tuple[str, dict[str, Any]]]:
+        q: queue.Queue[tuple[str, dict[str, Any]]] = queue.Queue(maxsize=self._max_queue)
+        with self._lock:
+            self._subs.append(q)
+        return q
+
+    def unsubscribe(self, q: queue.Queue[tuple[str, dict[str, Any]]]) -> None:
+        with self._lock:
+            try:
+                self._subs.remove(q)
+            except ValueError:
+                pass
+
+    def publish(self, event: str, data: dict[str, Any]) -> None:
+        with self._lock:
+            subs = list(self._subs)
+        for q in subs:
+            try:
+                q.put_nowait((event, data))
+            except queue.Full:
+                try:
+                    q.get_nowait()
+                    q.put_nowait((event, data))
+                except Exception:
+                    pass
+
+    def subscriber_count(self) -> int:
+        with self._lock:
+            return len(self._subs)
+
+
 def _safe_asset_path(name: str) -> tuple[Path | None, str, str]:
     table = {
         "avatar.png": (ASSETS_DIR / "avatar.png", "image/png", ""),
         "icon.png": (ASSETS_DIR / "icon.png", "image/png", ""),
         "xiaoyi_slim.png": (ASSETS_DIR / "skins" / "xiaoyi_slim.png", "image/png", ""),
+        "xiaoyi_sakura_slim.png": (ASSETS_DIR / "skins" / "xiaoyi_sakura_slim.png", "image/png", ""),
         "xiaoyi_starry_slim.png": (ASSETS_DIR / "skins" / "xiaoyi_starry_slim.png", "image/png", ""),
         "xiaoyi_preview.png": (ASSETS_DIR / "skins" / "xiaoyi_preview.png", "image/png", ""),
+        "xiaoyi_sakura_preview.png": (ASSETS_DIR / "skins" / "xiaoyi_sakura_preview.png", "image/png", ""),
         "xiaoyi_starry_preview.png": (ASSETS_DIR / "skins" / "xiaoyi_starry_preview.png", "image/png", ""),
         "xiaoyi_mint_3d.cpmproject": (ASSETS_DIR / "cpm" / "xiaoyi_mint_3d.cpmproject", "application/octet-stream", "xiaoyi_mint_3d.cpmproject"),
+        "xiaoyi_sakura_3d.cpmproject": (ASSETS_DIR / "cpm" / "xiaoyi_sakura_3d.cpmproject", "application/octet-stream", "xiaoyi_sakura_3d.cpmproject"),
         "xiaoyi_starry_3d.cpmproject": (ASSETS_DIR / "cpm" / "xiaoyi_starry_3d.cpmproject", "application/octet-stream", "xiaoyi_starry_3d.cpmproject"),
     }
     item = table.get(name)
@@ -179,8 +223,11 @@ class PanelServer:
         self._server: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
         self._items_zh = load_item_zh_map()
+        self.events = EventBus()
+        self._stop_flag = threading.Event()
 
     def start(self) -> int:
+        self._stop_flag.clear()
         parent = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -238,12 +285,75 @@ class PanelServer:
                             return self._send_bytes(200, f.read_bytes(), "text/html; charset=utf-8")
                         return self._send_json(404, {"error": "panel/index.html missing"})
 
-                    if p in ("/styles.css", "/app.js"):
+                    if p in ("/styles.css", "/app.js", "/pov3d.js"):
                         f = PANEL_DIR / p.lstrip("/")
                         if f.is_file():
                             ct = "text/css; charset=utf-8" if p.endswith(".css") else "application/javascript; charset=utf-8"
                             return self._send_bytes(200, f.read_bytes(), ct)
                         return self._send_json(404, {"error": "missing"})
+
+                    if p == "/api/events":
+                        self.send_response(200)
+                        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                        self.send_header("Cache-Control", "no-cache")
+                        self.send_header("Connection", "keep-alive")
+                        self.send_header("X-Accel-Buffering", "no")
+                        self.end_headers()
+                        sub_q = parent.events.subscribe()
+                        try:
+                            self.wfile.write(b": connected\n\n")
+                            self.wfile.flush()
+                            last_ping = time.monotonic()
+                            while not parent._stop_flag.is_set():
+                                try:
+                                    ev_name, ev_data = sub_q.get(timeout=0.8)
+                                    payload = f"event: {ev_name}\ndata: {json.dumps(ev_data, ensure_ascii=False)}\n\n".encode("utf-8")
+                                    self.wfile.write(payload)
+                                    self.wfile.flush()
+                                    last_ping = time.monotonic()
+                                except queue.Empty:
+                                    if time.monotonic() - last_ping >= 12.0:
+                                        self.wfile.write(b": keepalive\n\n")
+                                        self.wfile.flush()
+                                        last_ping = time.monotonic()
+                        except Exception:
+                            pass
+                        finally:
+                            parent.events.unsubscribe(sub_q)
+                        return
+
+                    if p == "/api/mc-atlas.png":
+                        fn = parent.handlers.get("get_mc_atlas_png")
+                        data = fn() if fn else None
+                        if not data:
+                            return self._send_json(404, {"ok": False, "error": "atlas unavailable"})
+                        self.send_response(200)
+                        self.send_header("Content-Type", "image/png")
+                        self.send_header("Content-Length", str(len(data)))
+                        self.send_header("Cache-Control", "public, max-age=86400")
+                        self.end_headers()
+                        self.wfile.write(data)
+                        return
+
+                    if p == "/api/mc-atlas.json":
+                        fn = parent.handlers.get("get_mc_atlas_manifest")
+                        return self._send_json(200, fn() if fn else {"grid": 16, "tilePx": 16, "blocks": {}, "defaultTile": 0})
+
+                    if p == "/api/skin/list":
+                        fn = parent.handlers.get("skin_list")
+                        return self._send_json(200, {"ok": True, "skins": fn() if fn else []})
+
+                    if p.startswith("/api/skin/custom/"):
+                        fname = p[len("/api/skin/custom/"):]
+                        fn = parent.handlers.get("skin_custom_png")
+                        data = fn(fname) if fn else None
+                        if not data:
+                            return self._send_json(404, {"ok": False, "error": "skin not found"})
+                        return self._send_bytes(200, data, "image/png")
+
+                    if p == "/api/journal":
+                        fn = parent.handlers.get("get_journal")
+                        return self._send_json(200, {"ok": True, "entries": fn() if fn else []})
 
                     if p.startswith("/vendor/"):
                         name = p[len("/vendor/"):]
@@ -326,6 +436,9 @@ class PanelServer:
                     "/api/bot/disconnect": "bot_disconnect",
                     "/api/bot/action": "bot_action",
                     "/api/skin/switch": "skin_switch",
+                    "/api/skin/upload": "skin_upload",
+                    "/api/skin/fetch": "skin_fetch",
+                    "/api/skin/delete": "skin_delete",
                     "/api/setup/cpm": "setup_cpm",
                     "/api/setup/viaproxy": "setup_viaproxy",
                     "/api/fallback/test": "fallback_test",
@@ -365,6 +478,7 @@ class PanelServer:
         return self.port
 
     def stop(self) -> None:
+        self._stop_flag.set()
         if self._server is not None:
             try:
                 self._server.shutdown()

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
+import re
 import threading
 import time
 from typing import Callable
@@ -169,6 +171,23 @@ def _build_chime(kind: str) -> np.ndarray:
     return _synth_tone(740.0, 0.08, 0.08)
 
 
+def split_tts_sentences(text: str, min_chunk: int = 6) -> list[str]:
+    """Split natural Chinese/English speech into clauses for low-latency pipelined TTS."""
+    clean = re.sub(r"\s+", " ", str(text or "")).strip()
+    if not clean:
+        return []
+    raw_parts = [p.strip() for p in re.split(r"(?<=[。！？!?；;\n])", clean) if p and p.strip()]
+    if len(raw_parts) <= 1:
+        return [clean]
+    merged: list[str] = []
+    for part in raw_parts:
+        if merged and (len(merged[-1]) < min_chunk or len(part) < 4):
+            merged[-1] = (merged[-1] + part).strip()
+        else:
+            merged.append(part)
+    return merged
+
+
 class TTSPlayer:
     def __init__(self) -> None:
         self._stop_event = threading.Event()
@@ -178,6 +197,7 @@ class TTSPlayer:
         self._chime_lock = threading.Lock()
         self.is_speaking = False
         self.last_spoken_end = 0.0
+        self.current_level = 0.0
 
     def stop(self) -> None:
         """Immediately interrupt active or queued TTS playback."""
@@ -258,30 +278,88 @@ class TTSPlayer:
                 self._stop_event.clear()
 
             self.is_speaking = True
+            self.current_level = 0.0
             completed = False
             try:
                 if sfx_mode == "animalese":
                     pcm = synthesize_animalese_pcm(clean, persona=persona, mood=mood)
+                    if pcm.size == 0 or self._stop_event.is_set() or my_gen != self._gen:
+                        return False
+                    if on_start:
+                        on_start()
+                    chunk_size = int(SAMPLE_RATE * 0.04)
+                    with sd.OutputStream(samplerate=SAMPLE_RATE, channels=1, dtype="float32") as stream:
+                        idx = 0
+                        while idx < pcm.size:
+                            if self._stop_event.is_set() or my_gen != self._gen:
+                                return False
+                            part = pcm[idx : idx + chunk_size]
+                            rms = float(np.sqrt(np.mean(part * part))) if part.size else 0.0
+                            self.current_level = min(1.0, rms * 5.2)
+                            stream.write(part.reshape(-1, 1))
+                            idx += chunk_size
+                    completed = True
                 else:
-                    pcm = asyncio.run(self.synthesize_pcm(clean, voice=voice, rate=rate))
-                if pcm.size == 0 or self._stop_event.is_set() or my_gen != self._gen:
-                    return False
-                if on_start:
-                    on_start()
-                chunk_size = int(SAMPLE_RATE * 0.04)  # 40ms chunks for fast barge-in
-                with sd.OutputStream(samplerate=SAMPLE_RATE, channels=1, dtype="float32") as stream:
-                    idx = 0
-                    while idx < pcm.size:
+                    sentences = split_tts_sentences(clean)
+                    if not sentences:
+                        return False
+
+                    def _synth_one(sent: str) -> np.ndarray:
                         if self._stop_event.is_set() or my_gen != self._gen:
+                            return np.zeros(0, dtype=np.float32)
+                        return asyncio.run(self.synthesize_pcm(sent, voice=voice, rate=rate))
+
+                    started_cb = False
+                    chunk_size = int(SAMPLE_RATE * 0.04)
+                    if len(sentences) == 1:
+                        pcm = _synth_one(sentences[0])
+                        if pcm.size == 0 or self._stop_event.is_set() or my_gen != self._gen:
                             return False
-                        part = pcm[idx : idx + chunk_size]
-                        stream.write(part.reshape(-1, 1))
-                        idx += chunk_size
-                completed = True
+                        if on_start:
+                            on_start()
+                        with sd.OutputStream(samplerate=SAMPLE_RATE, channels=1, dtype="float32") as stream:
+                            idx = 0
+                            while idx < pcm.size:
+                                if self._stop_event.is_set() or my_gen != self._gen:
+                                    return False
+                                part = pcm[idx : idx + chunk_size]
+                                rms = float(np.sqrt(np.mean(part * part))) if part.size else 0.0
+                                self.current_level = min(1.0, rms * 5.2)
+                                stream.write(part.reshape(-1, 1))
+                                idx += chunk_size
+                        completed = True
+                    else:
+                        # Sentence-pipelined prefetch: play sentence 0 while synthesizing sentence 1+
+                        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+                            futures = [pool.submit(_synth_one, s) for s in sentences]
+                            with sd.OutputStream(samplerate=SAMPLE_RATE, channels=1, dtype="float32") as stream:
+                                for fut in futures:
+                                    if self._stop_event.is_set() or my_gen != self._gen:
+                                        return False
+                                    try:
+                                        pcm = fut.result(timeout=20.0)
+                                    except Exception:
+                                        continue
+                                    if pcm.size == 0 or self._stop_event.is_set() or my_gen != self._gen:
+                                        return False
+                                    if not started_cb and on_start:
+                                        started_cb = True
+                                        on_start()
+                                    idx = 0
+                                    while idx < pcm.size:
+                                        if self._stop_event.is_set() or my_gen != self._gen:
+                                            return False
+                                        part = pcm[idx : idx + chunk_size]
+                                        rms = float(np.sqrt(np.mean(part * part))) if part.size else 0.0
+                                        self.current_level = min(1.0, rms * 5.2)
+                                        stream.write(part.reshape(-1, 1))
+                                        idx += chunk_size
+                            completed = started_cb or bool(sentences)
             except Exception:
                 return False
             finally:
                 self.is_speaking = False
+                self.current_level = 0.0
                 self.last_spoken_end = time.monotonic()
                 if completed and on_end:
                     on_end()
